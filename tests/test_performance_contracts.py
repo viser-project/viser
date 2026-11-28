@@ -997,6 +997,21 @@ def test_renders_do_not_wait_for_long_atomic_blocks(server: viser.ViserServer) -
     assert "ReplayDoneMessage" not in seen
 
 
+def test_renders_do_not_wait_for_own_atomic_block(server: viser.ViserServer) -> None:
+    clients = []
+    server._websock_server.on_client_connect(clients.append)
+    server.scene.add_frame("/frame")
+    with _connect(server) as ws:
+        _wait_for_replay(ws)
+        for atomic in (True, False):
+            render = vm.GetRenderRequestMessage(
+                "image/png", 1, 1, 1, (1.0, 0.0, 0.0, 0.0), (0.0, 0.0, 0.0), 1.0, "uuid"
+            )
+            with server.atomic() if atomic else contextlib.nullcontext():
+                clients[0].queue_message(render)
+            assert (render.after_broadcast_id == -1) == atomic
+
+
 @pytest.mark.parametrize("work, gap", [(0.025, 0.005), (0.025, 0.016), (0.0, 0.017)])
 @pytest.mark.parametrize("num_updates", [1, 1000])
 def test_atomic_loops_are_delivered(

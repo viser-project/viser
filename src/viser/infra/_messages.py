@@ -410,6 +410,8 @@ class Message(abc.ABC):
     after_broadcasts: ClassVar[bool] = False
     """For per-client messages that should only be received after messages that were
     broadcasted before them."""
+    # Not a field. Set when messages are queued.
+    after_broadcast_id = -1
 
     # Required on every viser Message subclass (enforced in
     # viser._messages.Message.__init_subclass__). Type-only declaration here

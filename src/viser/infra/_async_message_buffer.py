@@ -82,6 +82,7 @@ class AsyncMessageBuffer:
     done: bool = False
     atomic_counter: int = 0
     _atomic_start_time: float = 0.0
+    _atomic_thread_ids: List[int] = dataclasses.field(default_factory=list)
     _wake_scheduled: bool = False
     """True while a ``_wake`` callback is queued on the event loop. Pushes
     coalesce onto it, since each ``call_soon_threadsafe`` costs a self-pipe write."""
@@ -297,7 +298,7 @@ class AsyncMessageBuffer:
             # Notify consumers that a new message is available. If we're in an
             # atomic block, this will happen when atomic_end() is called.
             if self.atomic_counter == 0:
-                self._schedule_wake_locked()
+                self._schedule_wake()
         if self.atomic_counter == 0:
             self._yield_if_starved()
 
@@ -308,17 +309,17 @@ class AsyncMessageBuffer:
         now = time.monotonic()
         if (
             self._wake_scheduled
-            and now - self._wake_scheduled_time > 0.005
+            and now - self._wake_scheduled_time > 0.002
+            and not self.done
             and self.event_loop is not asyncio._get_running_loop()
         ):
             self._wake_scheduled_time = now
             # Not zero: the GIL needs to be released for long enough.
             time.sleep(0.0005)
 
-    def _schedule_wake_locked(self) -> None:
+    def _schedule_wake(self) -> None:
         """Pulse ``message_event`` from the event loop, unless that's already
-        scheduled or nobody is listening. The caller must hold
-        ``buffer_lock``."""
+        scheduled or nobody is listening."""
         # A consumer registers its cursor BEFORE reading message_counter, so if
         # we see no cursors here then any consumer that shows up later will
         # observe the message we just pushed.
@@ -355,19 +356,29 @@ class AsyncMessageBuffer:
             if self.atomic_counter == 0:
                 self._atomic_start_time = time.monotonic()
             self.atomic_counter += 1
+            self._atomic_thread_ids.append(threading.get_ident())
 
     def atomic_end(self) -> None:
         """End an atomic block."""
         with self.buffer_lock:
             self.atomic_counter -= 1
-            if self.atomic_counter > 0 or not self.generator_cursors:
+            if threading.get_ident() in self._atomic_thread_ids:
+                self._atomic_thread_ids.remove(threading.get_ident())
+            if self.atomic_counter > 0:
                 return
-            self._schedule_wake_locked()
+            self._atomic_thread_ids.clear()
+            if not self.generator_cursors:
+                return
+        self._schedule_wake()
         if self.event_loop is asyncio._get_running_loop():
             # Otherwise, we could miss gaps of a single iteration.
             self._wake()
         else:
             self._yield_if_starved()
+
+    def in_atomic_block(self) -> bool:
+        """Whether the current thread is in an atomic block."""
+        return threading.get_ident() in self._atomic_thread_ids
 
     def atomic_duration(self) -> float:
         """Seconds since the current atomic block started, or 0.0 if we're not in

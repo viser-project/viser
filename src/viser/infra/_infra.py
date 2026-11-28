@@ -46,6 +46,7 @@ class _ClientHandleState:
     # message_buffer: asyncio.Queue
     message_buffer: AsyncMessageBuffer
     event_loop: AbstractEventLoop
+    broadcast_buffer: AsyncMessageBuffer | None = None
 
 
 ClientId = NewType("ClientId", int)
@@ -382,6 +383,18 @@ class WebsockClientConnection(WebsockMessageHandler):
         """Get client message buffer."""
         return self._state.message_buffer
 
+    @override
+    def queue_message(self, message: Message) -> None:
+        broadcast_buffer = self._state.broadcast_buffer
+        # Atomic blocks keep messages from being sent, so don't wait for our own.
+        if (
+            message.after_broadcasts
+            and broadcast_buffer is not None
+            and not broadcast_buffer.in_atomic_block()
+        ):
+            message.after_broadcast_id = broadcast_buffer.message_counter - 1
+        super().queue_message(message)
+
 
 class WebsockServer(WebsockMessageHandler):
     """Websocket server abstraction. Communicates asynchronously with client
@@ -603,6 +616,7 @@ class WebsockServer(WebsockMessageHandler):
             client_state = _ClientHandleState(
                 AsyncMessageBuffer(event_loop, persistent_messages=False),
                 event_loop,
+                self._broadcast_buffer,
             )
             client_connection = WebsockClientConnection(client_id, client_state)
             self._client_state_from_id[client_id] = client_state
@@ -1076,7 +1090,7 @@ async def _close_connection(
     # it's closed abnormally and the message is lost. The lock isn't released, so
     # there won't be any other ones.
     try:
-        await asyncio.wait_for(send_lock.acquire(), timeout=2.0)
+        await asyncio.wait_for(send_lock.acquire(), timeout=10.0)
     except asyncio.TimeoutError:
         pass
     await websocket.close(code)
@@ -1088,23 +1102,43 @@ class _BroadcastProgress:
     def __init__(self, buffer: AsyncMessageBuffer, client_id: int) -> None:
         self.buffer = buffer
         self.client_id = client_id
-        self.sending = False
-        self.last_sent_id = -1
+        self._sending = False
+        self._last_sent_id = -1
+        self._waiter: asyncio.Future[None] | None = None
 
-    async def wait(self) -> None:
-        """Wait until all messages that are currently in the buffer were sent.
+    @contextlib.contextmanager
+    def sending(self) -> Generator[None, None, None]:
+        """Should be used while sending a window from the buffer."""
+        last_id = self.buffer.generator_cursors[self.client_id]
+        self._sending = True
+        yield
+        self._sending = False
+        self._last_sent_id = last_id
+        self._wake()
+
+    def _wake(self) -> None:
+        if self._waiter is not None and not self._waiter.done():
+            self._waiter.set_result(None)
+
+    async def wait(self, message_id: int) -> None:
+        """Wait until all messages up to an ID were sent.
 
         Atomic blocks keep messages from being sent. We give up on long ones: they
         could be waiting for a response to the message that's waiting for us."""
-        target_id = self.buffer.message_counter - 1
+        loop = asyncio.get_running_loop()
         while self.buffer.atomic_duration() < 0.1:
-            last_sent_id = self.last_sent_id
-            if not self.sending:
+            last_sent_id = self._last_sent_id
+            if not self._sending:
                 # Includes messages that were skipped.
                 last_sent_id = self.buffer.generator_cursors.get(self.client_id, -1)
-            if last_sent_id >= target_id:
+            if last_sent_id >= message_id:
                 return
-            await asyncio.sleep(0.002)
+            self._waiter = loop.create_future()
+            timer = loop.call_later(0.05, self._wake)
+            try:
+                await self._waiter
+            finally:
+                timer.cancel()
 
 
 async def _message_producer(
@@ -1154,20 +1188,17 @@ async def _message_producer(
                 send_lock,
             )
             if buffer is progress.buffer:
-                progress.sending = True
-                cursor = buffer.generator_cursors[client_id]
-                await _send_window(websocket, buffer, outgoing, *send_args)
-                progress.sending = False
-                progress.last_sent_id = cursor
+                with progress.sending():
+                    await _send_window(websocket, buffer, outgoing, *send_args)
             else:
                 for i, message in enumerate(outgoing):
-                    if not message.after_broadcasts:
+                    if message.after_broadcast_id == -1:
                         continue
                     # Other messages are more urgent.
                     before, outgoing = outgoing.split(i)
                     if len(before) > 0:
                         await _send_window(websocket, buffer, before, *send_args)
-                    await progress.wait()
+                    await progress.wait(message.after_broadcast_id)
                     break
                 await _send_window(websocket, buffer, outgoing, *send_args)
 

@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import contextlib
 import copy
 import dataclasses
 import inspect
@@ -1263,31 +1264,39 @@ class GaussianSplatHandle(
         rest is set to default values: white, opaque, small covariances, centers
         at origin."""
         # Each update replaces the entire buffer. If there's a concurrent one, try
-        # again: otherwise, one of them would be lost.
+        # again: otherwise, one of them would be lost. The lock isn't held while
+        # packing unless this keeps happening; it can be slow.
         for attempt in range(4):
-            current = self._impl.props.buffer
-            if current.shape[0] == num_gaussians:
-                # Includes in-place edits, for example to `handle.centers[i]`.
-                buffer = get_readable_copy(self, "buffer", default=current).copy()
-            else:
-                buffer = np.zeros((num_gaussians, 8), dtype=np.uint32)
+            with state_lock(self._impl) if attempt == 3 else contextlib.nullcontext():
+                current = self._impl.props.buffer
+                buffer = self._make_update_buffer(current, num_gaussians)
+                pack(buffer)
+                buffer.flags.writeable = False
+                with state_lock(self._impl):
+                    if self._impl.props.buffer is not current:
+                        continue
+                    self._impl.props.buffer = buffer
+                    forget_readable_copy(self, "buffer")
+                    self._queue_update("buffer", buffer)
+                    return
 
-                # Set default RGBA to white, fully opaque (255, 255, 255, 255).
-                buffer[:, 7] = 0xFFFFFFFF
+    def _make_update_buffer(
+        self, current: np.ndarray, num_gaussians: int
+    ) -> np.ndarray:
+        if current.shape[0] == num_gaussians:
+            # Includes in-place edits, for example to `handle.centers[i]`.
+            return get_readable_copy(self, "buffer", default=current).copy()
 
-                # Set default covariances to small identity-like values. Store as
-                # 6 float16 values: [cov00, cov01, cov02, cov11, cov12, cov22].
-                default_cov = np.array([0.01, 0, 0, 0.01, 0, 0.01], dtype=np.float16)
-                buffer[:, 4:7] = default_cov.view(np.uint32)
-            pack(buffer)
-            buffer.flags.writeable = False
-            with state_lock(self._impl):
-                if self._impl.props.buffer is not current and attempt < 3:
-                    continue
-                self._impl.props.buffer = buffer
-                forget_readable_copy(self, "buffer")
-                self._queue_update("buffer", buffer)
-                return
+        buffer = np.zeros((num_gaussians, 8), dtype=np.uint32)
+
+        # Set default RGBA to white, fully opaque (255, 255, 255, 255).
+        buffer[:, 7] = 0xFFFFFFFF
+
+        # Set default covariances to small identity-like values.
+        # Store as 6 float16 values: [cov00, cov01, cov02, cov11, cov12, cov22].
+        default_cov = np.array([0.01, 0.0, 0.0, 0.01, 0.0, 0.01], dtype=np.float16)
+        buffer[:, 4:7] = default_cov.view(np.uint32)
+        return buffer
 
     @staticmethod
     def _pack_centers(buffer: np.ndarray, centers: np.ndarray) -> None:
