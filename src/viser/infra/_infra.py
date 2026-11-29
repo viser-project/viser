@@ -1198,7 +1198,7 @@ async def _message_producer(
                     before, outgoing = outgoing.split(i)
                     if len(before) > 0:
                         await _send_window(websocket, buffer, before, *send_args)
-                    await progress.wait(message.after_broadcast_id)
+                    await progress.wait(max(m.after_broadcast_id for m in outgoing))
                     break
                 await _send_window(websocket, buffer, outgoing, *send_args)
 

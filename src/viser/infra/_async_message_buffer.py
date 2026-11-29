@@ -4,6 +4,7 @@ import asyncio
 import collections
 import contextlib
 import dataclasses
+import sys
 import threading
 import time
 from asyncio.events import AbstractEventLoop
@@ -88,6 +89,8 @@ class AsyncMessageBuffer:
     coalesce onto it, since each ``call_soon_threadsafe`` costs a self-pipe write."""
 
     _wake_scheduled_time: float = 0.0
+    _wake_blocked: bool = False
+    """True if the last wake was during an atomic block, when nothing can be sent."""
 
     _warned_push_after_done: bool = False
     """One-shot latch for the dead-connection write warning in push()."""
@@ -314,8 +317,10 @@ class AsyncMessageBuffer:
             and self.event_loop is not asyncio._get_running_loop()
         ):
             self._wake_scheduled_time = now
-            # Not zero: the GIL needs to be released for long enough.
-            time.sleep(0.0005)
+            # Not zero: the GIL needs to be released for long enough. Sleeps on
+            # Windows took ~16 ms before Python 3.11.
+            if sys.platform != "win32" or sys.version_info >= (3, 11):
+                time.sleep(0.0005)
 
     def _schedule_wake(self) -> None:
         """Pulse ``message_event`` from the event loop, unless that's already
@@ -329,7 +334,8 @@ class AsyncMessageBuffer:
             # Set before scheduling: the event loop may run _wake(), which clears
             # the flag, before call_soon_threadsafe() returns.
             self._wake_scheduled = True
-            self._wake_scheduled_time = time.monotonic()
+            if not self._wake_blocked:
+                self._wake_scheduled_time = time.monotonic()
             self.event_loop.call_soon_threadsafe(self._wake)
         except BaseException as e:
             # Includes interrupts: nothing would be delivered again if the flag
@@ -345,6 +351,7 @@ class AsyncMessageBuffer:
         # Order matters: a push landing after the flag clears schedules a new
         # wake, and one landing before it is covered by the set() below.
         self._wake_scheduled = False
+        self._wake_blocked = self.atomic_counter > 0
         self.message_event.set()
 
     def atomic_start(self) -> None:
@@ -370,6 +377,10 @@ class AsyncMessageBuffer:
             if not self.generator_cursors:
                 return
         self._schedule_wake()
+        # Consumers that woke up during the block have been waiting for longer.
+        self._wake_scheduled_time = min(
+            self._wake_scheduled_time, self._atomic_start_time
+        )
         if self.event_loop is asyncio._get_running_loop():
             # Otherwise, we could miss gaps of a single iteration.
             self._wake()

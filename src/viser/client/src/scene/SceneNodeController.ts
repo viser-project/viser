@@ -18,7 +18,7 @@ import { InstanceSource } from "./AutoInstancer";
 import { SceneNodeGroup } from "./SceneNodeGroup";
 
 /** The parts of a scene node component's state that change between renders. */
-export type SceneNodeRenderState = {
+type SceneNodeRenderState = {
   isLabel: boolean;
   unmount: boolean;
   unmountWhenInvisible: boolean;

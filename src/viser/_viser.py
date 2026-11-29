@@ -1019,11 +1019,8 @@ class ClientHandle(DeprecatedAttributeShim if not TYPE_CHECKING else object):
         # Kick any windowed BROADCAST messages (server.scene updates, which
         # ride a different buffer than this request) toward the wire before
         # queueing the request: a capture should reflect scene updates made
-        # before the get_render() call. Best-effort, not a guarantee -- the
-        # two buffers are drained by independent producer tasks, so a
-        # backlogged broadcast producer can still lose the race -- but
-        # flushing first makes the request overtaking a scene update rare
-        # instead of routine (~one windowing delay of exposure).
+        # before the get_render() call. The request waits for these (see
+        # `Message.after_broadcasts`), so flushing first is only for latency.
         self._viser_server.flush()
         self._websock_connection.queue_message(
             _messages.GetRenderRequestMessage(

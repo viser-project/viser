@@ -1012,10 +1012,12 @@ def test_renders_do_not_wait_for_own_atomic_block(server: viser.ViserServer) -> 
             assert (render.after_broadcast_id == -1) == atomic
 
 
-@pytest.mark.parametrize("work, gap", [(0.025, 0.005), (0.025, 0.016), (0.0, 0.017)])
+@pytest.mark.parametrize(
+    "work, gap", [(0.025, None), (0.025, 0.005), (0.025, 0.016), (0.0, 0.017)]
+)
 @pytest.mark.parametrize("num_updates", [1, 1000])
 def test_atomic_loops_are_delivered(
-    server: viser.ViserServer, work: float, gap: float, num_updates: int
+    server: viser.ViserServer, work: float, gap: float | None, num_updates: int
 ) -> None:
     """Delays between windows shouldn't line up with atomic blocks."""
 
@@ -1034,7 +1036,8 @@ def test_atomic_loops_are_delivered(
                 for frame in frames:
                     frame.position = (num_blocks, 0.0, 0.0)
                 time.sleep(work)
-            time.sleep(gap)
+            if gap is not None:
+                time.sleep(gap)
 
     received = set()
     thread = threading.Thread(daemon=True, target=animate)
@@ -1467,6 +1470,44 @@ def test_renders_contain_earlier_updates(
             assert len(updated) == len(frames)
 
 
+def test_renders_in_one_window_contain_earlier_updates(
+    server: viser.ViserServer,
+) -> None:
+    clients = []
+    server._websock_server.on_client_connect(clients.append)
+    points = np.zeros((1_000_000, 3), np.float32)
+    frames = [server.scene.add_frame(f"/frame{i}") for i in range(3000)]
+
+    def push() -> None:
+        for i, frame in enumerate(frames):
+            frame.position = (1.0, 0.0, 0.0)
+            if i % 500 != 499:
+                continue
+            clients[0].queue_message(
+                vm.GetRenderRequestMessage(
+                    "image/png",
+                    height=1,
+                    width=1,
+                    quality=80,
+                    position=(0.0, 0.0, 0.0),
+                    wxyz=(1.0, 0.0, 0.0, 0.0),
+                    fov=1.0,
+                    render_uuid=str(i),
+                )
+            )
+            # Slow to send.
+            server.scene.add_point_cloud(f"/points{i}", points, colors=(0, 0, 0))
+
+    with _connect(server) as ws:
+        _wait_for_replay(ws)
+        # From the event loop, so nothing is sent in between.
+        server.get_event_loop().call_soon_threadsafe(push)
+        seen = []
+        while "2999" not in seen:
+            seen.extend(m.get("render_uuid", m.get("name")) for m in _recv(ws))
+    assert seen.index("/frame2999") < seen.index("2999")
+
+
 def test_stop_delivers_large_updates() -> None:
     """Connections shouldn't be closed in the middle of a message."""
     server = viser.ViserServer(port=0, verbose=False)
@@ -1510,9 +1551,11 @@ def test_large_assignments_do_not_block_others(server: viser.ViserServer) -> Non
 
 
 @pytest.mark.parametrize("atomic", [False, True])
-@pytest.mark.parametrize("gap", [None, 0.0, 0.001])
+@pytest.mark.parametrize(
+    "work, gap", [(None, None), (None, 0.0), (None, 0.001), (0.0, None), (0.001, None)]
+)
 def test_rate_of_tight_loops(
-    server: viser.ViserServer, atomic: bool, gap: float | None
+    server: viser.ViserServer, atomic: bool, work: float | None, gap: float | None
 ) -> None:
     """Clients should receive a steady stream of windows, but not too many."""
     frame = server.scene.add_frame("/frame")
@@ -1524,6 +1567,8 @@ def test_rate_of_tight_loops(
             i += 1
             with server.atomic() if atomic else contextlib.nullcontext():
                 frame.position = (i, 0.0, 0.0)
+                if work is not None:
+                    time.sleep(work)
             if gap is not None:
                 time.sleep(gap)
 

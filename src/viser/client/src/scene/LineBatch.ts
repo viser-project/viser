@@ -15,7 +15,7 @@ import {
   matrixRelativeTo,
 } from "./AutoInstancer";
 
-export type LineAppearance = InstanceAppearance & {
+type LineAppearance = InstanceAppearance & {
   color: number;
   thickness: number;
   /** Endpoints of line segments, in the source's frame. The number of segments
