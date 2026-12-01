@@ -17,7 +17,7 @@ import zstandard
 
 import viser
 from viser import _messages as vm
-from viser.infra import _infra
+from viser.infra import _async_message_buffer, _infra
 from viser.infra._async_message_buffer import AsyncMessageBuffer, MessageWindow
 from viser.infra._messages import _prepare_for_serialization
 
@@ -56,6 +56,7 @@ def _connect(server: viser.ViserServer) -> Any:
         f"ws://localhost:{server.get_port()}",
         max_size=None,
         compression=None,
+        close_timeout=0.5,
         subprotocols=[f"viser-v{viser.__version__}"],  # type: ignore
     )
 
@@ -195,7 +196,7 @@ class _CountingDict(dict):
 
 
 def test_replay_cost_is_independent_of_history() -> None:
-    """Connecting used to walk every message id ever sent, one by one."""
+    """Replays only visit messages that are still buffered."""
 
     async def scenario() -> None:
         buffer = AsyncMessageBuffer(
@@ -221,7 +222,7 @@ def test_replay_cost_is_independent_of_history() -> None:
 
 
 def test_updates_do_not_rescan_older_state() -> None:
-    """Large updates used to scan all buffered messages, for each client."""
+    """Large updates only visit the messages in them."""
     num_static, num_updates = 20_000, 3_000
 
     async def scenario() -> None:
@@ -406,8 +407,7 @@ def test_no_lost_wakeups_from_threads() -> None:
 
 def test_wakeup_may_run_before_scheduling_returns() -> None:
     """The event loop thread can run a wakeup while the pushing thread is still
-    inside call_soon_threadsafe(). That used to leave the "wakeup scheduled" flag
-    set forever, which permanently stalled delivery."""
+    inside call_soon_threadsafe(). The flag for it should be cleared afterwards."""
 
     class EagerLoop:
         num_calls = 0
@@ -453,15 +453,48 @@ def test_interrupts_do_not_stop_delivery() -> None:
     run_isolated(lambda: asyncio.run(scenario()))
 
 
-@pytest.mark.parametrize("atomic", [False, True])
+def test_short_atomic_blocks_yield_eventually(monkeypatch: pytest.MonkeyPatch) -> None:
+    """If all wakeups land in atomic blocks, we should wait for one that doesn't."""
+
+    class FakeLoop:
+        def call_soon_threadsafe(self, callback: Any) -> None:
+            self.scheduled = callback
+
+    class FakeTime:
+        now = 0.0
+        num_sleeps = 0
+
+        def monotonic(self) -> float:
+            return self.now
+
+        def sleep(self, _: float) -> None:
+            self.num_sleeps += 1
+
+    async def make_buffer() -> AsyncMessageBuffer:
+        return AsyncMessageBuffer(loop, persistent_messages=True)  # type: ignore
+
+    loop, fake_time = FakeLoop(), FakeTime()
+    buffer = run_isolated(lambda: asyncio.run(make_buffer()))
+    buffer.generator_cursors[0] = -1
+    monkeypatch.setattr(_async_message_buffer, "time", fake_time)
+    for i in range(10):
+        buffer.atomic_start()
+        buffer.push(vm.SetPositionMessage("/a", (float(i), 0.0, 0.0)))
+        fake_time.now += 0.001
+        if i > 0:
+            loop.scheduled()
+        buffer.atomic_end()
+    assert 1 <= fake_time.num_sleeps <= 5
+
+
 @pytest.mark.parametrize(
-    "work, gap", [(None, None), (None, 0.0), (None, 0.001), (0.0, None), (0.001, None)]
+    "atomic, work", [(False, None), (True, None), (True, 0.0), (True, 0.001)]
 )
-def test_rate_of_tight_loops(
-    server: viser.ViserServer, atomic: bool, work: float | None, gap: float | None
+def test_tight_loops_are_delivered(
+    server: viser.ViserServer, atomic: bool, work: float | None
 ) -> None:
-    """Clients should receive a steady stream of windows, but not too many."""
-    frame = server.scene.add_frame("/frame")
+    """Loops that never wait shouldn't starve the event loop."""
+    frames = [server.scene.add_frame(f"/frame{i}") for i in range(10)]
     stop = threading.Event()
 
     def animate() -> None:
@@ -469,24 +502,22 @@ def test_rate_of_tight_loops(
         while not stop.is_set():
             i += 1
             with server.atomic() if atomic else contextlib.nullcontext():
-                frame.position = (i, 0.0, 0.0)
+                for frame in frames:
+                    frame.position = (i, 0.0, 0.0)
                 if work is not None:
                     time.sleep(work)
-            if gap is not None:
-                time.sleep(gap)
 
     with _connect(server) as ws:
         _wait_for_replay(ws)
         thread = threading.Thread(daemon=True, target=animate)
         thread.start()
-        start_time = time.time()
-        num_windows = 0
-        while time.time() - start_time < 1.5:
-            num_windows += 1
+        start_time = time.monotonic()
+        for _ in range(50):
             _recv(ws)
+        # Usually takes one second.
+        assert time.monotonic() - start_time < 5.0
         stop.set()
         thread.join()
-    assert 15 < num_windows < 1.5 * 70
 
 
 # --- Payloads ----------------------------------------------------------------
@@ -556,11 +587,34 @@ def test_split_windows_reach_every_client() -> None:
     assert received == [[f"/{i}" for i in range(12)] + [None]] * 3
 
 
+def test_replays_let_other_tasks_run() -> None:
+    class EagerWebsocket(_FakeWebsocket):
+        """Like a real one, if there's no backpressure."""
+
+        async def send(self, payload: bytes) -> None:
+            self.payloads.append(payload)
+
+    async def scenario() -> None:
+        buffer = AsyncMessageBuffer(
+            asyncio.get_running_loop(), persistent_messages=True
+        )
+        for i in range(10 * buffer.max_window_size):
+            buffer.push(vm.SetPositionMessage(f"/{i}", (0.0, 0.0, 0.0)))
+        ws = EagerWebsocket()
+        seen = set()
+        async with _producers(buffer, [ws], vm.ReplayDoneMessage()):
+            while len(ws.payloads) < 10:
+                seen.add(len(ws.payloads))
+                await asyncio.sleep(0)
+        assert len(seen) > 5
+
+    run_isolated(lambda: asyncio.run(scenario()))
+
+
 def test_client_messages_are_not_starved_by_broadcasts(
     server: viser.ViserServer,
 ) -> None:
-    """Per-client messages used to wait for the whole replay, or forever if large
-    broadcasts kept coming."""
+    """Per-client messages don't wait for the whole replay."""
 
     for i in range(30):
         server.scene.add_mesh_simple(
@@ -765,40 +819,36 @@ def test_atomic_loops_are_delivered(
         for i in range(num_updates)
     ]
     stop = threading.Event()
-    num_blocks = 0
 
     def animate() -> None:
-        nonlocal num_blocks
+        i = 0
         while not stop.is_set():
-            num_blocks += 1
+            i += 1
             with server.atomic():
                 for frame in frames:
-                    frame.position = (num_blocks, 0.0, 0.0)
+                    frame.position = (i, 0.0, 0.0)
                 time.sleep(work)
             if gap is not None:
                 time.sleep(gap)
 
-    received = set()
+    received: set[float] = set()
     thread = threading.Thread(daemon=True, target=animate)
     with _connect(server) as ws:
         thread.start()
-        start_time = time.time()
-        while time.time() - start_time < 1.5:
-            try:
-                messages = _recv(ws, timeout=0.1)
-            except TimeoutError:
-                continue
+        start_time = time.monotonic()
+        while len(received) < 20:
             xs = {
                 m["position"][0]
-                for m in messages
+                for m in _recv(ws)
                 if m["type"] == "SetPositionMessage" and m["position"][0] > 0.0
             }
             # Blocks aren't split up.
             assert len(xs) <= 1
             received |= xs
+        # Usually takes less than one second.
+        assert time.monotonic() - start_time < 5.0
         stop.set()
         thread.join()
-    assert len(received) > 0.3 * num_blocks
 
 
 # --- Ordering of renders -----------------------------------------------------

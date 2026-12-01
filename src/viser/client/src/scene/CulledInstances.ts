@@ -1,7 +1,7 @@
 import * as THREE from "three";
 
-/** Instances with fewer vertices in total aren't worth culling. */
-const MIN_CULLED_VERTICES = 50_000;
+/** Instances with fewer indices in total aren't worth culling. */
+const MIN_CULLED_INDICES = 50_000;
 
 function copyItem(
   from: Float32Array,
@@ -60,7 +60,6 @@ class View {
     mesh.frustumCulled = false;
     mesh.boundingSphere = new THREE.Sphere(); // Only used for sorting.
     mesh.matrixWorldAutoUpdate = false;
-    mesh.raycast = () => undefined;
     this.mesh = mesh;
     this.drawn = new Uint32Array(capacity);
     this.slots = new Int32Array(capacity).fill(-1);
@@ -77,7 +76,7 @@ class View {
   update(frustum: THREE.Frustum): void {
     const { mesh, drawn, slots } = this;
     const { matrices, colors, count, spheres } = this.instances;
-    const culled = this.instances.numVertices * count > MIN_CULLED_VERTICES;
+    const culled = this.instances.numIndices * count > MIN_CULLED_INDICES;
     let numDrawn = 0;
     let changed = false;
     for (let i = 0; i < count; i++) {
@@ -130,7 +129,7 @@ export class CulledInstances extends THREE.Mesh {
   readonly colors: Float32Array;
   /** Bounds in world space: center, radius. */
   readonly spheres: Float64Array;
-  readonly numVertices: number;
+  readonly numIndices: number;
   count = 0;
   private readonly views: View[] = [];
   private numViewsUsed = 0;
@@ -144,7 +143,7 @@ export class CulledInstances extends THREE.Mesh {
     this.matrices = new Float32Array(capacity * 16);
     this.colors = new Float32Array(capacity * 3);
     this.spheres = new Float64Array(capacity * 4);
-    this.numVertices =
+    this.numIndices =
       geometry.index?.count ?? geometry.attributes.position.count;
   }
 
@@ -176,8 +175,6 @@ export class CulledInstances extends THREE.Mesh {
     this.children = view.mesh.count > 0 ? [view.mesh] : [];
     return false;
   }
-
-  raycast(): void {}
 
   /** Frees buffers, but not the geometry or material. */
   dispose(): void {

@@ -6,7 +6,6 @@ import os
 import threading
 from typing import (
     Any,
-    Callable,
     Dict,
     Generic,
     Protocol,
@@ -35,15 +34,13 @@ TImpl = TypeVar("TImpl", bound=HasProps)
 _STATE_LOCKS = [threading.RLock() for _ in range(64)]
 
 
-def reset_after_fork(reset: Callable[[], Any]) -> None:
-    """Global locks may be held by threads that don't exist in forked processes."""
-    if hasattr(os, "register_at_fork"):
-        os.register_at_fork(after_in_child=reset)
-
-
-@reset_after_fork
 def _reset_state_locks() -> None:
+    """Locks may be held by threads that don't exist in forked processes."""
     _STATE_LOCKS[:] = [threading.RLock() for _ in _STATE_LOCKS]
+
+
+if hasattr(os, "register_at_fork"):
+    os.register_at_fork(after_in_child=_reset_state_locks)
 
 
 def state_lock(impl: Any) -> threading.RLock:

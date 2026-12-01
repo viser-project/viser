@@ -9,15 +9,15 @@ import os
 import subprocess
 import sys
 import threading
-import time
 from typing import Any
 
 import numpy as np
 import pytest
 
 import viser
+from viser import _assignable_props_api
 from viser import _messages as vm
-from viser._assignable_props_api import array_snapshot, arrays_equal
+from viser._assignable_props_api import array_snapshot, arrays_equal, state_lock
 from viser.infra._async_message_buffer import AsyncMessageBuffer
 
 from .infra_utils import broadcast_messages
@@ -52,8 +52,8 @@ def _positions(server: viser.ViserServer, name: str) -> list[Any]:
 
 
 def test_inplace_pose_update_is_sent(server: viser.ViserServer) -> None:
-    """``handle.position += x`` mutates what the getter returned and assigns it
-    back. The setter used to see "no change" and drop it."""
+    """``handle.position += x`` mutates what the getter returned, and then assigns
+    it back."""
     frame = server.scene.add_frame("/f", position=(1.0, 2.0, 3.0))
     frame.position += np.array([1.0, 0.0, 0.0])
     assert tuple(frame.position) == (2.0, 2.0, 3.0)
@@ -210,6 +210,14 @@ def test_all_inplace_patterns_are_sent(server: viser.ViserServer) -> None:
     assert (cloud.points == 0).all()
 
 
+def test_precision_keeps_inplace_edits(server: viser.ViserServer) -> None:
+    cloud = server.scene.add_point_cloud("/p", np.zeros((4, 3)), (1, 2, 3))
+    cloud.points[:] = 5
+    cloud.precision = "float32"
+    assert (cloud.points == 5).all()
+    assert (_updates(server, "/p", "points")[-1] == 5).all()
+
+
 def test_redundant_assignment_discards_inplace_edits(
     server: viser.ViserServer,
 ) -> None:
@@ -223,8 +231,7 @@ def test_redundant_assignment_discards_inplace_edits(
 
 
 def test_array_props_accept_sequences(server: viser.ViserServer) -> None:
-    """Assigning a tuple to a color array prop used to raise AttributeError, and
-    lists assigned to integer arrays were sent to clients as lists."""
+    """Sequences are cast when they're assigned to array props."""
     cloud = server.scene.add_point_cloud("/p", np.zeros((10, 3)), (1, 2, 3))
     cloud.colors = (255, 128, 0)  # type: ignore
     (update,) = _updates(server, "/p", "colors")
@@ -249,8 +256,7 @@ def test_optional_array_prop_is_cast(server: viser.ViserServer) -> None:
 
 
 def test_splat_count_change_sends_one_update(server: viser.ViserServer) -> None:
-    """Assigning a different number of centers used to send (and render) a
-    buffer of defaults first."""
+    """Assigning a different number of centers should send one complete buffer."""
     splats = server.scene.add_gaussian_splats(
         "/s",
         centers=np.zeros((2, 3)),
@@ -306,8 +312,8 @@ def _last_sent(buffer: AsyncMessageBuffer, kind: str) -> Any:
 def test_concurrent_assignments_match_what_is_sent(
     server: viser.ViserServer, kind: str
 ) -> None:
-    """The stored state used to be able to differ from the last update. After that,
-    assigning the stored value was dropped as redundant."""
+    """Otherwise, later assignments of the stored value would be dropped as
+    redundant."""
     buffer = server._websock_server._broadcast_buffer
     if kind == "value":
         handle: Any = server.gui.add_number("x", 0)
@@ -418,6 +424,25 @@ def test_reads_do_not_revert_assignments(server: viser.ViserServer) -> None:
     assert (cloud.points == 1).all()
 
 
+def test_assignment_during_redundant_assignment(
+    server: viser.ViserServer, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """It's no longer redundant if there's another assignment after comparing."""
+    cloud = server.scene.add_point_cloud(
+        "/p", np.zeros((4, 3)), (1, 2, 3), precision="float32"
+    )
+
+    def compare(*args: Any) -> bool:
+        monkeypatch.undo()
+        cloud.points = np.ones((4, 3), np.float32)
+        return arrays_equal(*args)
+
+    monkeypatch.setattr(_assignable_props_api, "arrays_equal", compare)
+    cloud.points = np.zeros((4, 3), np.float32)
+    assert not cloud.points.any()
+    assert not _updates(server, "/p", "points")[-1].any()
+
+
 def test_updates_are_not_queued_after_removal(server: viser.ViserServer) -> None:
     def work() -> None:
         barrier.wait()
@@ -469,31 +494,38 @@ def test_assignments_in_callbacks_do_not_deadlock(server: viser.ViserServer) -> 
         assert not thread.is_alive()
 
 
-def test_large_assignments_do_not_block_others(server: viser.ViserServer) -> None:
-    """Locks shouldn't be held during comparisons and copies: the event loop may be
-    waiting for them."""
-    rng = np.random.default_rng(0)
-    points = [rng.normal(size=(500_000, 3)).astype(np.float32) for _ in range(2)]
-    handle = server.scene.add_point_cloud("/points", points[0], colors=(0, 0, 0))
-    stop = threading.Event()
+def test_locks_are_not_held_for_slow_operations(
+    server: viser.ViserServer, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Like comparing and copying arrays, or converting values from users. The event
+    loop may be waiting for the lock."""
+    called = []
 
-    def assign() -> None:
-        i = 0
-        while not stop.is_set():
-            i += 1
-            handle.points = points[i % 2]
+    def check(name: str, result: Any) -> Any:
+        assert not state_lock(handle._impl)._is_owned()  # type: ignore
+        called.append(name)
+        return result
 
-    thread = threading.Thread(daemon=True, target=assign)
-    thread.start()
-    durations = []
-    for i in range(50):
-        start_time = time.perf_counter()
-        handle.point_size = 0.1 + i
-        durations.append(time.perf_counter() - start_time)
-        time.sleep(0.002)
-    stop.set()
-    thread.join()
-    assert sorted(durations)[40] < 0.02
+    for name in ("arrays_equal", "array_snapshot"):
+        original = getattr(_assignable_props_api, name)
+        monkeypatch.setattr(
+            _assignable_props_api,
+            name,
+            lambda *args, name=name, original=original: check(name, original(*args)),
+        )
+
+    class Coordinate:
+        def __float__(self) -> float:
+            return check("float", 1.0)
+
+    handle: Any = server.scene.add_point_cloud(
+        "/points", np.zeros((10, 3)), colors=(0, 0, 0), precision="float32"
+    )
+    called.clear()
+    handle.points = np.ones((10, 3), np.float32)
+    handle.position = (Coordinate(), 0.0, 0.0)
+    handle.wxyz = (Coordinate(), 0.0, 0.0, 0.0)
+    assert called == ["arrays_equal", "array_snapshot", "float", "float"]
 
 
 @pytest.mark.skipif(not hasattr(os, "fork"), reason="Requires fork().")

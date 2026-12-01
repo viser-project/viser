@@ -54,7 +54,6 @@ export class SceneNodeController {
   /** Frame counter for a delayed hover recheck after an object changes. We wait
    * a few frames to ensure that the new geometry is fully rendered. */
   private hoverRecheckCountdown = 0;
-  private isFirstObject = true;
   /** Created on the first click. */
   private clickSender: ReturnType<typeof makeThrottledMessageSender> | null =
     null;
@@ -138,10 +137,6 @@ export class SceneNodeController {
       // We're called from a passive effect, which may have run after the frame
       // that was triggered by the commit.
       this.viewer.mutable.current.requestRender();
-    }
-    if (this.isFirstObject) {
-      this.isFirstObject = false;
-      return;
     }
     if (this.hoverState.isHovered) {
       // Wait 2 frames for the new mesh to be fully rendered.

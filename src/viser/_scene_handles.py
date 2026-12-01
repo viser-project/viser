@@ -51,26 +51,6 @@ if TYPE_CHECKING:
 _PoseTupleT = TypeVar("_PoseTupleT", bound=Tuple[float, ...])
 
 
-def _cast_pose_vector_if_changed(
-    current: tuple[float, ...],
-    value: _PoseTupleT | np.ndarray,
-    length: int,
-) -> _PoseTupleT | None:
-    """Shared validation for the scene-node and skinned-bone pose setters.
-
-    Casts and validates ``value``. Returns ``None`` if it is exactly equal to
-    ``current``, in which case there is nothing to send.
-
-    Poses are stored as immutable tuples and the getters return fresh arrays, so
-    values that users modify in-place (``handle.position += 1.0``) always compare
-    against the last value that was actually sent.
-    """
-    value_cast: _PoseTupleT = cast_vector(value, length)
-    # Exact, not approximate: a tolerance would drop small real motions, and the
-    # skipped poses would accumulate as lag behind the caller's state.
-    return None if value_cast == current else value_cast
-
-
 def _queue_empty_interaction_bindings(
     api: SceneApi, name: str, *, had_click: bool, had_drag: bool
 ) -> None:
@@ -393,10 +373,10 @@ class SceneNodeHandle(AssignablePropsBase[_SceneNodeHandleState]):
         # wxyz is assumed to be a unit quaternion (the client applies it to the
         # object's rotation without normalizing).
         impl = self._impl
+        value = cast_vector(wxyz, 4)
         with state_lock(impl):
             ensure_not_removed(self, "wxyz")
-            value = _cast_pose_vector_if_changed(impl.wxyz, wxyz, 4)
-            if value is not None:
+            if value != impl.wxyz:
                 impl.wxyz = value
                 impl.api._queue_scene_message(
                     _messages.SetOrientationMessage(impl.name, value)
@@ -413,10 +393,10 @@ class SceneNodeHandle(AssignablePropsBase[_SceneNodeHandleState]):
     @position.setter
     def position(self, position: tuple[float, float, float] | np.ndarray) -> None:
         impl = self._impl
+        value = cast_vector(position, 3)
         with state_lock(impl):
             ensure_not_removed(self, "position")
-            value = _cast_pose_vector_if_changed(impl.position, position, 3)
-            if value is not None:
+            if value != impl.position:
                 impl.position = value
                 impl.api._queue_scene_message(
                     _messages.SetPositionMessage(impl.name, value)
@@ -1176,7 +1156,8 @@ class PointCloudHandle(
             dtype = {"float16": np.float16, "float32": np.float32}[
                 self._impl.props.precision
             ]
-            points = self._impl.props.points
+            # Includes in-place edits.
+            points = get_readable_copy(self, "points", self._impl.props.points)
             if points.dtype != dtype:
                 new_points = points.astype(dtype)
                 new_points.flags.writeable = False
@@ -1486,9 +1467,9 @@ class MeshSkinnedBoneHandle:
         # wxyz is assumed to be a unit quaternion (see SceneNodeHandle.wxyz).
         self._ensure_mesh_not_removed()
         impl = self._impl
+        value = cast_vector(wxyz, 4)
         with state_lock(impl):
-            value = _cast_pose_vector_if_changed(impl.wxyz, wxyz, 4)
-            if value is not None:
+            if value != impl.wxyz:
                 impl.wxyz = value
                 impl.mesh_impl.api._queue_scene_message(
                     _messages.SetBoneOrientationMessage(
@@ -1508,9 +1489,9 @@ class MeshSkinnedBoneHandle:
     def position(self, position: tuple[float, float, float] | np.ndarray) -> None:
         self._ensure_mesh_not_removed()
         impl = self._impl
+        value = cast_vector(position, 3)
         with state_lock(impl):
-            value = _cast_pose_vector_if_changed(impl.position, position, 3)
-            if value is not None:
+            if value != impl.position:
                 impl.position = value
                 impl.mesh_impl.api._queue_scene_message(
                     _messages.SetBonePositionMessage(impl.name, impl.bone_index, value)

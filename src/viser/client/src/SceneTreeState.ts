@@ -145,7 +145,7 @@ export function createSceneTreeActions(
   nodePoseData: NodePoseDataMap,
   requestRender: () => void,
   /** Called for nodes whose pose changes. Changes to the store itself can be
-   * observed via `store.subscribeAll()`. */
+   * observed with the store's `onChange`. */
   markDirty: (name: string) => void = () => {},
 ) {
   // Children lists that were modified in the current batch, and haven't been
@@ -649,16 +649,19 @@ export function useSceneTreeState(
   sceneNodeUpdates: SceneNodeUpdates,
 ) {
   return React.useState(() => {
-    const store = createKeyedStore<SceneNode>(makeDefaultSceneTreeState());
+    const markDirty = (name: string) => sceneNodeUpdates.markDirty(name);
+    const store = createKeyedStore<SceneNode>(
+      makeDefaultSceneTreeState(),
+      markDirty,
+    );
 
     const actions = createSceneTreeActions(
       store,
       nodeRefFromName,
       nodePoseData,
       requestRender,
-      (name) => sceneNodeUpdates.markDirty(name),
+      markDirty,
     );
-    store.subscribeAll((name) => sceneNodeUpdates.markDirty(name));
 
     // Establish the default state up front via the same path used on
     // (re)connect. This seeds the root node's pose into nodePoseData -- which

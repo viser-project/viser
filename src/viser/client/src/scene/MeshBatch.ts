@@ -132,7 +132,6 @@ export class MeshBatch {
         ),
       );
       if (!Number.isFinite(position.length())) position.set(0, 0, 0);
-      this.object.updateMatrixWorld(true);
     }
 
     let { instances } = this;
@@ -145,9 +144,9 @@ export class MeshBatch {
       instances.castShadow = this.castShadow;
       instances.receiveShadow = this.receiveShadow;
       this.object.add(instances);
-      this.object.updateMatrixWorld(true);
       this.instances = instances;
     }
+    this.object.updateMatrixWorld(true);
     displayed.forEach((source) => this.write(source));
     instances.count = displayed.length;
     instances.markAllDirty();

@@ -12,7 +12,7 @@ from .utils import wait_for_scene_node
 
 
 def test_3d_gui_container(viser_server: viser.ViserServer, viser_page: Page) -> None:
-    """Contexts need to be bridged into the container, which used to crash."""
+    """Contexts need to be bridged into the container."""
     clicked = threading.Event()
     container = viser_server.scene.add_3d_gui_container("/gui")
     with container:

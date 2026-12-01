@@ -350,8 +350,7 @@ def test_children_of_batched_nodes_bubble_clicks(
 def test_removed_nodes_are_not_retained(
     viser_server: viser.ViserServer, viser_page: Page
 ) -> None:
-    """Buffers of removed nodes used to be retained by the initial state of
-    R3F's store."""
+    """Including by the initial state of R3F's store."""
     client = get_client_handle(viser_server)
     num_points = 300_000
     viser_server.scene.add_point_cloud(

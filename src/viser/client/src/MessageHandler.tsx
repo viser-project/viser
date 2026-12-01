@@ -1177,7 +1177,9 @@ export function FrameSynchronizedMessageHandler() {
 
         // Apply all accumulated scene tree updates in a single set().
         const { mergedUpdates, visibilityNames } = parked.flush();
-        viewer.useSceneTree.set(mergedUpdates);
+        if (Object.keys(mergedUpdates).length > 0) {
+          viewer.useSceneTree.set(mergedUpdates);
+        }
 
         // Recompute effective visibility for nodes whose visibility change
         // actually merged into an effective variant (updates consumed into
