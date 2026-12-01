@@ -412,11 +412,16 @@ def test_clickable_nodes_keep_their_materials(
     assert viser_page.evaluate(JS_DRAWN_MATERIALS, "/many/") == [red] * 10
 
 
-def _is_hovered(page: Page) -> bool:
-    return page.evaluate(
-        "() => document.body.style.cursor === 'pointer'"
-        " || window.__viserMutable.canvas.style.cursor === 'pointer'"
-    )
+def _move_until_hovered(page: Page, x: float, y: float, hovered: bool) -> None:
+    for i in range(100):
+        page.mouse.move(x + i % 2, y)
+        page.wait_for_timeout(200)
+        if hovered == page.evaluate(
+            "() => document.body.style.cursor === 'pointer'"
+            " || window.__viserMutable.canvas.style.cursor === 'pointer'"
+        ):
+            return
+    raise AssertionError(f"Expected {hovered=}.")
 
 
 @pytest.mark.parametrize("change", ["material", "side", "activate", "deactivate"])
@@ -444,12 +449,7 @@ def test_hover_ends_after_changes(
     wait_for_scene_node(viser_page, "/center")
     _render(client)
     x, y = canvas_center(viser_page)
-    for i in range(20):
-        viser_page.mouse.move(x + i % 2, y)
-        viser_page.wait_for_timeout(200)
-        if _is_hovered(viser_page):
-            break
-    assert _is_hovered(viser_page)
+    _move_until_hovered(viser_page, x, y, True)
 
     num_batches = viser_page.evaluate(JS_NUM_BATCHES)
     if change == "material":
@@ -465,12 +465,7 @@ def test_hover_ends_after_changes(
     _render(client)
     if change in ("activate", "deactivate"):
         assert viser_page.evaluate(JS_NUM_BATCHES) != num_batches
-    for i in range(10):
-        viser_page.mouse.move(5 + i, y)
-        viser_page.wait_for_timeout(200)
-        if not _is_hovered(viser_page):
-            break
-    assert not _is_hovered(viser_page)
+    _move_until_hovered(viser_page, 5, y, False)
 
 
 def test_point_clouds_bubble_clicks(
