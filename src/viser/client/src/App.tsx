@@ -55,7 +55,6 @@ import { useSceneTreeState } from "./SceneTreeState";
 import { AutoInstancer } from "./scene/AutoInstancer";
 import { RAYCAST_ONLY_LAYER } from "./scene/raycastOnly";
 import { SceneNodeGraph } from "./scene/SceneNodeGroup";
-import { installFastShadowPass } from "./scene/shadowPass";
 import { SceneNodeUpdates } from "./scene/SceneNodeUpdates";
 import { useEnvironmentState } from "./EnvironmentState";
 import { useDevSettingsStore } from "./DevSettingsStore";
@@ -98,9 +97,7 @@ const getDefaultServerFromUrl = (): string => {
 
 /** One-time configuration of the renderer. */
 function RendererSetup() {
-  const gl = useThree((state) => state.gl);
   const raycaster = useThree((state) => state.raycaster);
-  React.useLayoutEffect(() => installFastShadowPass(gl), [gl]);
 
   // The scene's own transform never changes. When this is enabled, three.js
   // recomputes it every frame, and then the world matrix of every object in it.

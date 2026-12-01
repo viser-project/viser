@@ -769,8 +769,8 @@ def test_similar_windows_are_not_shared() -> None:
         ]
         marker = vm.ReplayDoneMessage()
         window = _window([a, b], [0, 1])
-        buffer.cache_encoding(window, [b"payload"])
-        assert buffer.get_cached_encoding(_window([a, b], [0, 1])) == [b"payload"]
+        buffer.cache_encoding(window, b"payload")
+        assert buffer.get_cached_encoding(_window([a, b], [0, 1])) == b"payload"
         for other in (
             _window([a, c], [0, 2]),
             _window([a], [0]),
@@ -781,7 +781,7 @@ def test_similar_windows_are_not_shared() -> None:
             _window([a, b], [0, 3]),
         ):
             assert buffer.get_cached_encoding(other) is None
-        buffer.cache_encoding(window, [b"x" * (5 << 20)])
+        buffer.cache_encoding(window, b"x" * (5 << 20))
         assert buffer.get_cached_encoding(window) is None
 
     run_isolated(lambda: asyncio.run(scenario()))
@@ -1070,7 +1070,7 @@ def test_encoding_cache_is_released() -> None:
         buffer.push(_array_update(0, 10))
         window = await gens[0].__anext__()
         await gens[1].__anext__()
-        buffer.cache_encoding(window, [b"payload"])
+        buffer.cache_encoding(window, b"payload")
         assert buffer.get_cached_encoding(window) is not None
         for gen in gens:
             await gen.aclose()

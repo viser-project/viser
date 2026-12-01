@@ -953,9 +953,8 @@ def _encode_payload(
     messages: list[dict[str, Any]],
     binary_buffers: list[memoryview],
     zstd: zstandard.ZstdCompressor,
-) -> list[bytes | memoryview]:
-    """Encode serialized messages into the parts of a wire payload. See
-    :func:`_message_producer` for the format."""
+) -> bytes:
+    """Encode serialized messages. See :func:`_message_producer` for the format."""
     inner = msgspec.msgpack.encode(
         {
             "messages": messages,
@@ -970,7 +969,7 @@ def _encode_payload(
         compressed,
     ]
     _append_aligned_buffers(parts, binary_buffers, 16 + len(compressed))
-    return parts
+    return b"".join(parts)
 
 
 def _num_inline_bytes(serialized: dict[str, Any]) -> int:
@@ -995,9 +994,9 @@ async def _send_window(
     more than `split_bytes` of data."""
     # Clients that are caught up with a stream wake together and see identical
     # windows: only encode those once.
-    parts = buffer.get_cached_encoding(window)
-    if parts is not None:
-        await websocket.send(b"".join(parts))
+    payload = buffer.get_cached_encoding(window)
+    if payload is not None:
+        await websocket.send(payload)
         return
 
     messages: list[dict[str, Any]] = []
@@ -1010,14 +1009,13 @@ async def _send_window(
         num_bytes += sum(b.nbytes for b in binary_buffers[num_buffers:])
         num_bytes += _num_inline_bytes(messages[-1])
         if num_bytes >= split_bytes and message is not window[-1]:
-            parts = _encode_payload(messages, binary_buffers, zstd)
-            await websocket.send(b"".join(parts))
+            await websocket.send(_encode_payload(messages, binary_buffers, zstd))
             messages, binary_buffers = [], []
             num_bytes = 0
             split = True
-    parts = _encode_payload(messages, binary_buffers, zstd)
-    buffer.cache_encoding(window, None if split else parts)
-    await websocket.send(b"".join(parts))
+    payload = _encode_payload(messages, binary_buffers, zstd)
+    buffer.cache_encoding(window, None if split else payload)
+    await websocket.send(payload)
 
 
 class _BroadcastProgress:

@@ -45,41 +45,31 @@ export function createParkedSceneUpdates(
   store: KeyedStore<SceneNode>,
   actions: SceneTreeActions,
 ): ParkedSceneUpdates {
-  type Entry<T> = { name: string; owner: string; updates: T };
-  type AttrEntry = Entry<Partial<SceneNode>>;
-  type PropsEntry = Entry<{ [key: string]: any }>;
-  // Maps rather than plain objects: names are arbitrary strings, and entries
-  // need to be applied in the order that they were parked.
-  const attrUpdates = new Map<string, AttrEntry>();
-  const propsUpdates = new Map<string, PropsEntry>();
-  // Owners with parked entries, for each name. This makes drainFor() O(1). Never
-  // more than a couple: each name has at most one variant per scope.
-  const ownersFromName = new Map<string, string[]>();
-
-  /** Merge an update into the entry for (owner, name). */
-  function park<T extends object>(
-    table: Map<string, Entry<T>>,
-    owner: string,
-    name: string,
-    updates: T,
-  ) {
-    const key = variantKey(owner, name);
-    const entry = table.get(key);
-    if (entry !== undefined) {
-      Object.assign(entry.updates, updates);
-      return;
-    }
-    table.set(key, { name, owner, updates: { ...updates } });
-    const owners = ownersFromName.get(name);
-    if (owners === undefined) ownersFromName.set(name, [owner]);
-    else if (!owners.includes(owner)) owners.push(owner);
-  }
+  const attrUpdates: {
+    [ownerAndName: string]: {
+      name: string;
+      owner: string;
+      updates: Partial<SceneNode>;
+    };
+  } = {};
+  const propsUpdates: {
+    [ownerAndName: string]: {
+      name: string;
+      owner: string;
+      updates: { [key: string]: any };
+    };
+  } = {};
+  // Names with at least one parked entry, so the per-add/remove drainFor
+  // call is O(1) in the common case (nothing parked for that name) instead
+  // of scanning both tables. Never pruned on drain; a stale member only
+  // costs one extra scan.
+  const parkedNames = new Set<string>();
 
   /** Route one attr entry to the shadow slot, or merge it into `out`.
    * Returns true when a visibility change merged into the effective
    * variant. */
   function applyAttr(
-    entry: AttrEntry,
+    entry: { name: string; owner: string; updates: Partial<SceneNode> },
     out: { [name: string]: SceneNode },
   ): boolean {
     if (actions.routeShadowedUpdate(entry.name, entry.owner, entry.updates))
@@ -94,7 +84,7 @@ export function createParkedSceneUpdates(
   }
 
   function applyProps(
-    entry: PropsEntry,
+    entry: { name: string; owner: string; updates: { [key: string]: any } },
     out: { [name: string]: SceneNode },
   ): void {
     if (
@@ -121,42 +111,51 @@ export function createParkedSceneUpdates(
   }
 
   return {
-    parkAttr: (owner, name, updates) => park(attrUpdates, owner, name, updates),
-    parkProps: (owner, name, updates) =>
-      park(propsUpdates, owner, name, updates),
+    parkAttr: (owner, name, updates) => {
+      parkedNames.add(name);
+      const entry = (attrUpdates[variantKey(owner, name)] ??= {
+        name,
+        owner,
+        updates: {},
+      });
+      Object.assign(entry.updates, updates);
+    },
+    parkProps: (owner, name, updates) => {
+      parkedNames.add(name);
+      const entry = (propsUpdates[variantKey(owner, name)] ??= {
+        name,
+        owner,
+        updates: {},
+      });
+      Object.assign(entry.updates, updates);
+    },
     drainFor: (name) => {
-      const owners = ownersFromName.get(name);
-      if (owners === undefined) return;
-      ownersFromName.delete(name);
+      if (!parkedNames.has(name)) return;
       // Rare path (a cross-scope flip mid-batch): immediate store writes
       // are fine, and required -- the topology change lands right after.
-      for (const owner of owners) {
-        const key = variantKey(owner, name);
-        const entry = attrUpdates.get(key);
-        if (entry === undefined) continue;
-        attrUpdates.delete(key);
+      for (const [key, entry] of Object.entries(attrUpdates)) {
+        if (entry.name !== name) continue;
+        delete attrUpdates[key];
         const out: { [n: string]: SceneNode } = {};
         const recompute = applyAttr(entry, out);
-        store.set(out);
+        if (Object.keys(out).length > 0) store.set(out);
         if (recompute) actions.computeEffectiveVisibility(name);
       }
-      for (const owner of owners) {
-        const key = variantKey(owner, name);
-        const entry = propsUpdates.get(key);
-        if (entry === undefined) continue;
-        propsUpdates.delete(key);
+      for (const [key, entry] of Object.entries(propsUpdates)) {
+        if (entry.name !== name) continue;
+        delete propsUpdates[key];
         const out: { [n: string]: SceneNode } = {};
         applyProps(entry, out);
-        store.set(out);
+        if (Object.keys(out).length > 0) store.set(out);
       }
     },
     flush: () => {
       const mergedUpdates: { [name: string]: SceneNode } = {};
       const visibilityNames: string[] = [];
-      for (const entry of attrUpdates.values()) {
+      for (const entry of Object.values(attrUpdates)) {
         if (applyAttr(entry, mergedUpdates)) visibilityNames.push(entry.name);
       }
-      for (const entry of propsUpdates.values()) {
+      for (const entry of Object.values(propsUpdates)) {
         applyProps(entry, mergedUpdates);
       }
       return { mergedUpdates, visibilityNames };

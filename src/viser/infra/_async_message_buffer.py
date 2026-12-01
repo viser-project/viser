@@ -9,7 +9,6 @@ import threading
 import time
 from asyncio.events import AbstractEventLoop
 from typing import (
-    Any,
     AsyncGenerator,
     Callable,
     Deque,
@@ -108,16 +107,16 @@ class AsyncMessageBuffer:
     pending?" event is not a consumption watermark, since a backpressured
     client's cursor can sit arbitrarily far behind it."""
 
-    _encoding_cache: Optional[Tuple[MessageWindow, List[Any]]] = None
-    """Most recently encoded window and its wire payload. See
+    _encoding_cache: Optional[Tuple[MessageWindow, bytes]] = None
+    """Most recently encoded window and its payload. See
     ``get_cached_encoding()``."""
 
-    def get_cached_encoding(self, window: MessageWindow) -> Optional[List[Any]]:
+    def get_cached_encoding(self, window: MessageWindow) -> Optional[bytes]:
         """Encoded payload for a window, if another consumer just encoded the
         exact same messages. Event loop only."""
         if self._encoding_cache is None:
             return None
-        cached_window, parts = self._encoding_cache
+        cached_window, payload = self._encoding_cache
         # By id: messages may be mutated and then pushed again. The marker doesn't
         # have an id, and is always last.
         if (
@@ -125,21 +124,21 @@ class AsyncMessageBuffer:
             and len(cached_window) == len(window)
             and cached_window[-1] is window[-1]
         ):
-            return parts
+            return payload
         return None
 
-    def cache_encoding(self, window: MessageWindow, parts: Optional[List[Any]]) -> None:
+    def cache_encoding(self, window: MessageWindow, payload: Optional[bytes]) -> None:
         """Share an encoded window with other consumers. ``None`` clears. Event
         loop only."""
         # Don't pin payloads in memory if there's nobody to share them with, or
         # if they're big: arrays are cheap to re-encode, so there's little to
         # gain from holding on to them.
         if (
-            parts is not None
+            payload is not None
             and len(self.generator_cursors) > 1
-            and sum(memoryview(p).nbytes for p in parts) <= _MAX_CACHED_ENCODING_BYTES
+            and len(payload) <= _MAX_CACHED_ENCODING_BYTES
         ):
-            self._encoding_cache = (window, parts)
+            self._encoding_cache = (window, payload)
         else:
             self._encoding_cache = None
 
