@@ -505,7 +505,7 @@ def test_batched_axes_outline_follows_instance(
     axes.on_click(lambda _: None)
     wait_for_scene_node(viser_page, "/axes")
     x, y = canvas_center(viser_page)
-    for i in range(20):
+    for i in range(100):
         viser_page.mouse.move(x + i % 2, y)
         viser_page.wait_for_timeout(200)
         stale = viser_page.evaluate(
