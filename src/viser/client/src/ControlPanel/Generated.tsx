@@ -157,7 +157,7 @@ function GuiContainer({
 }
 
 /** A single generated GUI element. */
-const GeneratedInput = React.memo(function GeneratedInput(props: {
+function GeneratedInput(props: {
   guiUuid: string;
   nextGuiUuid: string | null;
 }) {
@@ -221,7 +221,7 @@ const GeneratedInput = React.memo(function GeneratedInput(props: {
     default:
       assertNeverType(conf);
   }
-});
+}
 
 function assertNeverType(x: never): never {
   throw new Error("Unexpected object: " + (x as any).type);

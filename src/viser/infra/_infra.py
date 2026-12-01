@@ -455,8 +455,8 @@ class WebsockServer(WebsockMessageHandler):
         self._stop_event: asyncio.Event | None = None
 
         self._client_state_from_id: dict[int, _ClientHandleState] = {}
-        # Websocket connections of live clients, and locks for sending on them.
-        self._live_connections: dict[int, tuple[ServerConnection, asyncio.Lock]] = {}
+        # Raw websocket connections of live clients, for disconnect_all_clients.
+        self._live_connections: dict[int, ServerConnection] = {}
         self._server_thread: threading.Thread | None = None
 
     def disconnect_all_clients(self) -> None:
@@ -468,10 +468,8 @@ class WebsockServer(WebsockMessageHandler):
         loop = self._background_event_loop
         if loop is None:
             return
-        for connection, send_lock in tuple(self._live_connections.values()):
-            asyncio.run_coroutine_threadsafe(
-                _close_connection(connection, send_lock, code=1000), loop
-            )
+        for connection in tuple(self._live_connections.values()):
+            asyncio.run_coroutine_threadsafe(connection.close(), loop)
 
     def start(self) -> None:
         """Start the server."""
@@ -620,8 +618,7 @@ class WebsockServer(WebsockMessageHandler):
             )
             client_connection = WebsockClientConnection(client_id, client_state)
             self._client_state_from_id[client_id] = client_state
-            send_lock = asyncio.Lock()
-            self._live_connections[client_id] = (connection, send_lock)
+            self._live_connections[client_id] = connection
 
             def handle_incoming(message: Message) -> None:
                 event_loop.create_task(
@@ -662,7 +659,6 @@ class WebsockServer(WebsockMessageHandler):
                         connection,
                         client_state.message_buffer,
                         client_id,
-                        send_lock=send_lock,
                         progress=progress,
                     ),
                     _message_producer(
@@ -672,7 +668,6 @@ class WebsockServer(WebsockMessageHandler):
                         # End-of-replay marker: rides the BROADCAST buffer only
                         # (the per-client buffer has no persistent backlog).
                         backlog_done_message=self._backlog_done_message,
-                        send_lock=send_lock,
                         progress=progress,
                     ),
                     _message_consumer(connection, handle_incoming, message_class),
@@ -895,18 +890,6 @@ class WebsockServer(WebsockMessageHandler):
                         ready_sem.release()
                         assert self._stop_event is not None
                         await self._stop_event.wait()
-                        # Stop listening right away, for servers that are
-                        # started on the same port.
-                        serve_future.server.close()
-                        await asyncio.gather(
-                            *(
-                                _close_connection(connection, send_lock, code=1001)
-                                for connection, send_lock in tuple(
-                                    self._live_connections.values()
-                                )
-                            ),
-                            return_exceptions=True,
-                        )
                         return
                 except OSError:  # Port not available.
                     port_attempt += 1
@@ -955,11 +938,6 @@ def _append_aligned_buffers(
         current_offset += buf.nbytes
 
 
-_FRAGMENT_BYTES = 1 << 20
-"""Payloads are sent as websocket fragments of about this size. Each fragment is
-copied into transport buffers, so fragmenting bounds how much memory a large
-scene transiently needs, and lets the event loop run between fragments."""
-
 _REPLAY_SPLIT_BYTES = 8 << 20
 """While replaying a connection's backlog, start a new payload after this many
 bytes. Big scenes then appear progressively, and the client can free
@@ -995,46 +973,6 @@ def _encode_payload(
     return parts
 
 
-def _fragments_from_parts(
-    parts: list[bytes | memoryview],
-) -> Generator[bytes | memoryview, None, None]:
-    """Regroup payload parts into fragments: small parts are joined, large ones
-    are split, without ever materializing the full payload."""
-    pending: list[bytes | memoryview] = []
-    pending_size = 0
-    for part in parts:
-        if pending and pending_size + len(part) > _FRAGMENT_BYTES:
-            yield b"".join(pending)
-            pending = []
-            pending_size = 0
-        if len(part) < _FRAGMENT_BYTES:
-            pending.append(part)
-            pending_size += len(part)
-        else:
-            view = memoryview(part)
-            for start in range(0, len(view), _FRAGMENT_BYTES):
-                yield view[start : start + _FRAGMENT_BYTES]
-    if pending:
-        yield b"".join(pending)
-
-
-async def _send_parts(
-    websocket: ServerConnection,
-    parts: list[bytes | memoryview],
-    send_lock: asyncio.Lock,
-) -> None:
-    # A connection has two producers: one for broadcasted messages, and one for
-    # its own. websockets makes other sends wait while a fragmented message is
-    # being sent, but isn't fair about who goes next. Without this lock, which is
-    # first-come first-served, a steady stream of large broadcasts would starve
-    # per-client messages.
-    async with send_lock:
-        if sum(len(p) for p in parts) <= _FRAGMENT_BYTES:
-            await websocket.send(b"".join(parts))
-        else:
-            await websocket.send(_fragments_from_parts(parts))
-
-
 def _num_inline_bytes(serialized: dict[str, Any]) -> int:
     """Size of values like images, files, and HTML."""
     total = 0
@@ -1052,7 +990,6 @@ async def _send_window(
     window: MessageWindow,
     split_bytes: int,
     zstd: zstandard.ZstdCompressor,
-    send_lock: asyncio.Lock,
 ) -> None:
     """Encode and send a window of messages, as multiple payloads if it contains
     more than `split_bytes` of data."""
@@ -1060,7 +997,7 @@ async def _send_window(
     # windows: only encode those once.
     parts = buffer.get_cached_encoding(window)
     if parts is not None:
-        await _send_parts(websocket, parts, send_lock)
+        await websocket.send(b"".join(parts))
         return
 
     messages: list[dict[str, Any]] = []
@@ -1074,26 +1011,13 @@ async def _send_window(
         num_bytes += _num_inline_bytes(messages[-1])
         if num_bytes >= split_bytes and message is not window[-1]:
             parts = _encode_payload(messages, binary_buffers, zstd)
-            await _send_parts(websocket, parts, send_lock)
+            await websocket.send(b"".join(parts))
             messages, binary_buffers = [], []
             num_bytes = 0
             split = True
     parts = _encode_payload(messages, binary_buffers, zstd)
     buffer.cache_encoding(window, None if split else parts)
-    await _send_parts(websocket, parts, send_lock)
-
-
-async def _close_connection(
-    websocket: ServerConnection, send_lock: asyncio.Lock, code: int
-) -> None:
-    # If a connection is closed while a fragmented message is being sent, then
-    # it's closed abnormally and the message is lost. The lock isn't released, so
-    # there won't be any other ones.
-    try:
-        await asyncio.wait_for(send_lock.acquire(), timeout=10.0)
-    except asyncio.TimeoutError:
-        pass
-    await websocket.close(code)
+    await websocket.send(b"".join(parts))
 
 
 class _BroadcastProgress:
@@ -1145,7 +1069,6 @@ async def _message_producer(
     websocket: ServerConnection,
     buffer: AsyncMessageBuffer,
     client_id: int,
-    send_lock: asyncio.Lock,
     progress: _BroadcastProgress,
     backlog_done_message: Message | None = None,
 ) -> None:
@@ -1182,14 +1105,10 @@ async def _message_producer(
             except StopAsyncIteration:
                 break
 
-            send_args = (
-                _REPLAY_SPLIT_BYTES if replaying else _LIVE_SPLIT_BYTES,
-                zstd,
-                send_lock,
-            )
+            split_bytes = _REPLAY_SPLIT_BYTES if replaying else _LIVE_SPLIT_BYTES
             if buffer is progress.buffer:
                 with progress.sending():
-                    await _send_window(websocket, buffer, outgoing, *send_args)
+                    await _send_window(websocket, buffer, outgoing, split_bytes, zstd)
             else:
                 for i, message in enumerate(outgoing):
                     if message.after_broadcast_id == -1:
@@ -1197,10 +1116,10 @@ async def _message_producer(
                     # Other messages are more urgent.
                     before, outgoing = outgoing.split(i)
                     if len(before) > 0:
-                        await _send_window(websocket, buffer, before, *send_args)
+                        await _send_window(websocket, buffer, before, split_bytes, zstd)
                     await progress.wait(max(m.after_broadcast_id for m in outgoing))
                     break
-                await _send_window(websocket, buffer, outgoing, *send_args)
+                await _send_window(websocket, buffer, outgoing, split_bytes, zstd)
 
             # The end-of-replay marker is always last in its window.
             if outgoing[-1] is backlog_done_message:

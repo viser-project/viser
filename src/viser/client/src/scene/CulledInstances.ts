@@ -1,5 +1,4 @@
 import * as THREE from "three";
-import { markRange } from "./AutoInstancer";
 
 /** Instances with fewer vertices in total aren't worth culling. */
 const MIN_CULLED_VERTICES = 50_000;
@@ -93,24 +92,28 @@ class View {
     }
     mesh.count = numDrawn;
 
+    const { instanceMatrix, instanceColor } = mesh;
+    let start = Infinity;
+    let end = 0;
     const write = (slot: number) => {
-      copyItem(matrices, drawn[slot], mesh.instanceMatrix, slot);
-      copyItem(colors, drawn[slot], mesh.instanceColor!, slot);
-    };
-    const markDrawn = (start: number, length: number) => {
-      markRange(mesh.instanceMatrix, start * 16, length * 16);
-      markRange(mesh.instanceColor!, start * 3, length * 3);
+      copyItem(matrices, drawn[slot], instanceMatrix, slot);
+      copyItem(colors, drawn[slot], instanceColor!, slot);
+      start = Math.min(start, slot);
+      end = Math.max(end, slot + 1);
     };
     if (changed || this.dirty === null) {
       for (let i = 0; i < numDrawn; i++) write(i);
-      markDrawn(0, numDrawn);
     } else {
-      this.dirty.forEach((index) => {
-        const slot = slots[index];
-        if (slot === -1) return;
-        write(slot);
-        markDrawn(slot, 1);
+      this.dirty.forEach((i) => {
+        if (slots[i] !== -1) write(slots[i]);
       });
+    }
+    if (start < end) {
+      for (const attribute of [instanceMatrix, instanceColor!]) {
+        const { itemSize } = attribute;
+        attribute.addUpdateRange(start * itemSize, (end - start) * itemSize);
+        attribute.needsUpdate = true;
+      }
     }
     this.dirty = new Set();
   }
@@ -135,7 +138,7 @@ export class CulledInstances extends THREE.Mesh {
   constructor(
     geometry: THREE.BufferGeometry,
     material: THREE.Material,
-    private readonly capacity: number,
+    readonly capacity: number,
   ) {
     super(geometry, material);
     this.matrices = new Float32Array(capacity * 16);

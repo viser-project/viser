@@ -1,5 +1,5 @@
 import React, { useMemo } from "react";
-import { makeMeshGeometry } from "../utils/meshGeometry";
+import * as THREE from "three";
 import { createStandardMaterial } from "./meshMaterialUtils";
 import { BatchedMeshesMessage } from "../WebsocketMessages";
 import { InstancedMesh2 } from "../vendor/instanced-mesh/index.js";
@@ -63,8 +63,16 @@ export const BatchedMesh = React.forwardRef<
 
   // Setup geometry using memoization.
   const geometry = useMemo(() => {
+    const geometry = new THREE.BufferGeometry();
     // Vertices and faces arrive as Float32Array / Uint32Array views.
-    return makeMeshGeometry(message.props.vertices, message.props.faces);
+    geometry.setAttribute(
+      "position",
+      new THREE.BufferAttribute(message.props.vertices, 3),
+    );
+    geometry.setIndex(new THREE.BufferAttribute(message.props.faces, 1));
+    geometry.computeVertexNormals();
+    geometry.computeBoundingSphere();
+    return geometry;
     // Keyed on the VIEWS, not their .buffer (BasicMesh's pattern): in a
     // playback recording every array is a view on ONE shared ArrayBuffer,
     // so .buffer identity never changes and a geometry update would

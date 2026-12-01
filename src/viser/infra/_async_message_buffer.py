@@ -137,7 +137,7 @@ class AsyncMessageBuffer:
         if (
             parts is not None
             and len(self.generator_cursors) > 1
-            and sum(map(len, parts)) <= _MAX_CACHED_ENCODING_BYTES
+            and sum(memoryview(p).nbytes for p in parts) <= _MAX_CACHED_ENCODING_BYTES
         ):
             self._encoding_cache = (window, parts)
         else:

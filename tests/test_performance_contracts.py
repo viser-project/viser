@@ -6,20 +6,17 @@ from __future__ import annotations
 
 import asyncio
 import contextlib
-import dataclasses
 import os
 import struct
 import subprocess
 import sys
 import threading
 import time
-from typing import Any, AsyncGenerator, Dict, Optional, Tuple, Union
+from typing import Any, AsyncGenerator, Dict, Optional, Tuple
 
 import msgspec
 import numpy as np
-import numpy.typing as npt
 import pytest
-import websockets.exceptions
 import zstandard
 
 import viser
@@ -27,12 +24,7 @@ from viser import _messages as vm
 from viser._assignable_props_api import array_snapshot, arrays_equal
 from viser.infra import _infra
 from viser.infra._async_message_buffer import AsyncMessageBuffer, MessageWindow
-from viser.infra._messages import (
-    _deserialize_converters,
-    _make_converter,
-    _prepare_for_serialization,
-    _wire_converters,
-)
+from viser.infra._messages import _prepare_for_serialization
 
 from .infra_utils import broadcast_messages
 from .thread_isolation import run_isolated
@@ -263,78 +255,23 @@ def test_array_snapshot() -> None:
 # --- Serialization ----------------------------------------------------------
 
 
-@dataclasses.dataclass
-class _Inner:
-    a: Any
-    b: Any
-
-
-_VALUES = [
-    None,
-    True,
-    1,
-    1.5,
-    "s",
-    b"b",
-    (),
-    (1, 2.0, 3),
-    (1.0, 2.0),
-    [1, (2, "x")],
-    {"k": (1, np.float32(2.0))},
-    np.float32(1.5),
-    np.int64(3),
-    np.bool_(True),
-    np.str_("s"),
-    (np.float64(1.0), 2, np.int32(3)),
-    np.arange(6, dtype=np.float32).reshape(2, 3),
-    np.zeros((0, 3), dtype=np.float32),
-    np.asfortranarray(np.arange(6, dtype=np.float32).reshape(2, 3)),
-    (np.arange(3), "x"),
-    _Inner(np.float32(1.0), (np.arange(2),)),
-]
-_ANNOTATIONS: list[Any] = [
-    Any,
-    str,
-    float,
-    int,
-    bool,
-    Tuple[float, float],
-    Tuple[float, float, float],
-    Tuple[int, ...],
-    Tuple[str, ...],
-    Optional[Tuple[float, float, float]],
-    Union[float, Tuple[float, float, float]],
-    Dict[str, Any],
-    npt.NDArray[np.float32],
-    _Inner,
-]
-
-
-@pytest.mark.filterwarnings("ignore")
-@pytest.mark.parametrize("annotation", _ANNOTATIONS, ids=str)
-def test_compiled_converters_match_reference(annotation: Any) -> None:
-    for value in _VALUES:
-        if isinstance(value, _Inner) and annotation not in (Any, _Inner):
-            continue
-        buffers: list[memoryview] = []
-        ref_buffers: list[memoryview] = []
-        try:
-            expected = msgspec.msgpack.encode(
-                _prepare_for_serialization(value, annotation, ref_buffers)
-            )
-        except Exception as e:
-            with pytest.raises(type(e)):
-                msgspec.msgpack.encode(_make_converter(annotation)(value, buffers))
-            continue
-        actual = msgspec.msgpack.encode(_make_converter(annotation)(value, buffers))
-        assert actual == expected, (value, annotation)
-        assert [bytes(b) for b in buffers] == [bytes(b) for b in ref_buffers]
-
-
-def test_all_message_types_have_converters() -> None:
-    for cls in vm.Message.get_subclasses():
-        _wire_converters(cls)
-        _deserialize_converters(cls)
+@pytest.mark.parametrize(
+    "value, annotation, expected",
+    [
+        (1, float, 1.0),
+        (True, int, 1),
+        (np.float32(1.5), int, 1.5),
+        (np.bool_(True), Any, True),
+        (np.str_("s"), str, "s"),
+        ((1, np.float32(2.0)), Tuple[float, float], (1.0, 2.0)),
+        ({"k": (1, np.float32(2.0))}, Dict[str, Any], {"k": (1, 2.0)}),
+        (None, Optional[float], None),
+    ],
+)
+def test_scalars_are_cast(value: Any, annotation: Any, expected: Any) -> None:
+    actual = _prepare_for_serialization(value, annotation)
+    assert actual == expected
+    assert repr(actual) == repr(expected)
 
 
 # --- Message delivery -------------------------------------------------------
@@ -508,18 +445,11 @@ def test_wakeup_may_run_before_scheduling_returns() -> None:
 
 
 class _FakeWebsocket:
-    """Collects payloads like a browser would, reassembling fragments."""
-
     def __init__(self) -> None:
         self.payloads: list[bytes] = []
-        self.largest_fragment = 0
 
-    async def send(self, data: Any) -> None:
-        fragments = [data] if isinstance(data, bytes) else list(data)
-        for f in fragments:
-            assert isinstance(f, (bytes, memoryview))
-            self.largest_fragment = max(self.largest_fragment, len(f))
-        self.payloads.append(b"".join(fragments))
+    async def send(self, payload: bytes) -> None:
+        self.payloads.append(payload)
         await asyncio.sleep(0)  # Let other producers run.
 
 
@@ -562,7 +492,6 @@ async def _producers(
                 ws,
                 buffer,
                 i,
-                asyncio.Lock(),
                 _infra._BroadcastProgress(buffer, i),
                 marker,
             )  # type: ignore
@@ -616,7 +545,6 @@ def test_large_replay_is_split_and_lossless() -> None:
     def push(buffer: AsyncMessageBuffer) -> None:
         for i, a in enumerate(arrays):
             buffer.push(vm.SceneNodeUpdateMessage(f"/{i}", {"x": a}))
-        # One empty array, one that's a fragment by itself.
         buffer.push(
             vm.SceneNodeUpdateMessage(
                 "/last", {"e": np.zeros((0, 3), np.float32), "x": arrays[0][:8]}
@@ -631,7 +559,6 @@ def test_large_replay_is_split_and_lossless() -> None:
         np.testing.assert_array_equal(m["updates"]["x"], a)
     assert messages[20]["updates"]["e"].size == 0
     assert max(map(len, ws.payloads)) < _infra._REPLAY_SPLIT_BYTES + 2_000_000
-    assert ws.largest_fragment <= _infra._FRAGMENT_BYTES
 
 
 def test_shared_encoding_respects_excluded_client() -> None:
@@ -950,7 +877,7 @@ def test_renders_wait_for_replay(server: viser.ViserServer) -> None:
     """Renders that are requested when a client connects should have the entire
     scene. Other per-client messages shouldn't wait."""
 
-    for i in range(30):
+    for i in range(80):
         server.scene.add_mesh_simple(
             f"/m{i}", np.zeros((250_000, 3), np.float32), np.zeros((1, 3), np.uint32)
         )
@@ -1385,27 +1312,6 @@ def test_mutated_messages_are_encoded_again() -> None:
         assert [m["position"][0] for m in received if "position" in m] == [0, 1, 2]
 
 
-def test_object_arrays_can_be_encoded(server: viser.ViserServer) -> None:
-    """These are easily created by pandas. Clients used to be disconnected."""
-    box = server.scene.add_box("/box")
-    box.color = np.array([1, 2, 3], dtype=object)  # type: ignore
-    for message in broadcast_messages(server):
-        message.as_serializable_dict([])
-
-
-def test_unusual_annotations() -> None:
-    @dataclasses.dataclass
-    class Data:
-        a: int
-
-    data = Data(1)
-    for annotation in ([int, float], {"a": int}):
-        assert _make_converter(annotation)(1.5, []) == 1.5
-    # Not specified by the annotation, so it's handled by msgspec.
-    assert _make_converter(Optional[Data])(data, []) is data
-    assert type(_make_converter(bool)(np.longdouble(1.0), [])) is float
-
-
 def test_vectors_from_unusual_arrays(server: viser.ViserServer) -> None:
     frame = server.scene.add_frame("/frame")
     with pytest.warns(Warning):
@@ -1506,21 +1412,6 @@ def test_renders_in_one_window_contain_earlier_updates(
         while "2999" not in seen:
             seen.extend(m.get("render_uuid", m.get("name")) for m in _recv(ws))
     assert seen.index("/frame2999") < seen.index("2999")
-
-
-def test_stop_delivers_large_updates() -> None:
-    """Connections shouldn't be closed in the middle of a message."""
-    server = viser.ViserServer(port=0, verbose=False)
-    ws = _connect(server)
-    _wait_for_replay(ws)
-    points = np.zeros((2_000_000, 3), np.float32)
-    server.scene.add_point_cloud("/points", points, colors=(0, 0, 0))
-    time.sleep(0.05)  # Longer than the delay between windows.
-    threading.Thread(target=server.stop).start()
-    assert any(m.get("name") == "/points" for m in _recv(ws))
-    with pytest.raises(websockets.exceptions.ConnectionClosedOK):
-        while True:
-            _recv(ws)
 
 
 def test_large_assignments_do_not_block_others(server: viser.ViserServer) -> None:

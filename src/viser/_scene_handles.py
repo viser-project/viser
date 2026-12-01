@@ -1,6 +1,5 @@
 from __future__ import annotations
 
-import contextlib
 import copy
 import dataclasses
 import inspect
@@ -1263,18 +1262,16 @@ class GaussianSplatHandle(
         """Update part of the buffer. If the number of Gaussians is changing, the
         rest is set to default values: white, opaque, small covariances, centers
         at origin."""
-        # Each update replaces the entire buffer. If there's a concurrent one, try
-        # again: otherwise, one of them would be lost. The lock isn't held while
-        # packing unless this keeps happening; it can be slow.
-        for attempt in range(4):
-            with state_lock(self._impl) if attempt == 3 else contextlib.nullcontext():
-                current = self._impl.props.buffer
-                buffer = self._make_update_buffer(current, num_gaussians)
-                pack(buffer)
-                buffer.flags.writeable = False
-                with state_lock(self._impl):
-                    if self._impl.props.buffer is not current:
-                        continue
+        # Packing can be slow, so don't hold the lock. But each update replaces the
+        # entire buffer: if there was a concurrent one, try again. Otherwise, one of
+        # them would be lost.
+        while True:
+            current = self._impl.props.buffer
+            buffer = self._make_update_buffer(current, num_gaussians)
+            pack(buffer)
+            buffer.flags.writeable = False
+            with state_lock(self._impl):
+                if self._impl.props.buffer is current:
                     self._impl.props.buffer = buffer
                     forget_readable_copy(self, "buffer")
                     self._queue_update("buffer", buffer)

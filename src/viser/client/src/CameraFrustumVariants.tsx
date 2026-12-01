@@ -1,15 +1,7 @@
 import { Line } from "./Line";
 import React from "react";
 import { useIsHovered } from "./HoverContext";
-import { InstanceSource } from "./scene/AutoInstancer";
-import { ViewerContext } from "./ViewerContext";
-import { LineBatch } from "./scene/LineBatch";
-import {
-  useTransparentSurface,
-  useDrawable,
-  useMarkTransformsDirty,
-} from "./scene/sceneNodeHooks";
-import { useInstanceSource } from "./scene/useInstanceSource";
+import { useMarkTransformsDirty } from "./scene/sceneNodeHooks";
 import * as THREE from "three";
 import { CameraFrustumMessage } from "./WebsocketMessages";
 import { rgbToInt } from "./mesh/meshMaterialUtils";
@@ -48,6 +40,7 @@ export const CameraFrustumComponent = React.forwardRef<
   z *= scaleTuple[2];
 
   const isHovered = useIsHovered();
+  useMarkTransformsDirty([imageTexture]);
 
   // Memoized on geometry inputs only; <Line> rebuilds its geometry whenever
   // the `points` identity changes.
@@ -130,60 +123,18 @@ export const CameraFrustumComponent = React.forwardRef<
     [message.props.color],
   );
 
-  // Wireframe lines are drawn as part of a batch, if there are many frustums.
-  // Except for hovered ones, which have thicker lines, and for filled ones, whose
-  // transparent faces need to be sorted relative to the lines.
-  const lineColor = rgbToInt(message.props.color);
-  const worldUnits = message.props.thickness_units === "world";
-  const { thickness } = message.props;
-  const appearance = React.useMemo(
-    () => ({
-      color: lineColor,
-      thickness,
-      points: frustumPoints,
-      radius: Math.hypot(x, y, z),
-    }),
-    [lineColor, thickness, frustumPoints],
-  );
-  const { autoInstancer } = React.useContext(ViewerContext)!;
-  const filled = message.props.variant === "filled";
-  // Even opaque images are drawn as transparent surfaces.
-  useTransparentSurface(filled || imageTexture !== undefined);
-  const hasTransparentSurfaces = React.useSyncExternalStore(
-    autoInstancer.subscribeTransparent,
-    autoInstancer.hasTransparentSurfaces,
-  );
-  // Skirts need to be sorted relative to other transparent objects.
-  const batchSkirts = worldUnits && !hasTransparentSurfaces;
-  const [source] = React.useState(() => new InstanceSource());
-  const mode = useInstanceSource(
-    source,
-    isHovered || filled
-      ? null
-      : {
-          key: `lines|${frustumPoints.length}|${worldUnits}|${batchSkirts}`,
-          makeBatch: () =>
-            new LineBatch(frustumPoints.length / 6, worldUnits, batchSkirts),
-          appearance,
-        },
-  );
-  const individualSkirt = worldUnits && (mode === "drawn" || !batchSkirts);
-  useDrawable(filled || imageTexture !== undefined || individualSkirt);
-  useMarkTransformsDirty([imageTexture, individualSkirt]);
-
   return (
-    <primitive object={source} ref={ref}>
-      {mode !== null || individualSkirt ? (
-        <Line
-          points={frustumPoints}
-          color={isHovered ? 0xfbff00 : lineColor}
-          lineWidth={isHovered ? 1.5 * thickness : thickness}
-          worldUnits={worldUnits}
-          segments={true}
-          raycastOnly={mode !== "drawn"}
-          skirt={individualSkirt}
-        />
-      ) : null}
+    <group ref={ref}>
+      {/* Wireframe lines - always visible */}
+      <Line
+        points={frustumPoints}
+        color={isHovered ? 0xfbff00 : rgbToInt(message.props.color)}
+        lineWidth={
+          isHovered ? 1.5 * message.props.thickness : message.props.thickness
+        }
+        worldUnits={message.props.thickness_units === "world"}
+        segments={true}
+      />
 
       {/* Filled faces - only for "filled" variant */}
       {message.props.variant === "filled" && filledGeometry && (
@@ -217,6 +168,6 @@ export const CameraFrustumComponent = React.forwardRef<
         </mesh>
       )}
       {children}
-    </primitive>
+    </group>
   );
 });

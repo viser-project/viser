@@ -14,7 +14,7 @@ import { ViewerContextContents } from "../ViewerContext";
 import { makeThrottledMessageSender } from "../WebsocketUtils";
 import { rayToViserCoords } from "../WorldTransformUtils";
 import { opencvXyFromPointerXy } from "../utils/pointerCoords";
-import { InstanceSource } from "./AutoInstancer";
+import { InstanceSource } from "./MeshBatch";
 import { SceneNodeGroup } from "./SceneNodeGroup";
 
 /** The parts of a scene node component's state that change between renders. */

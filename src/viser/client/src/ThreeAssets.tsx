@@ -14,10 +14,13 @@ import { BatchedMeshHoverOutlines } from "./mesh/BatchedMeshHoverOutlines";
 import { MeshBasicMaterial } from "three";
 import { normalizeScale } from "./utils/normalizeScale";
 import { syncPointCloudGeometry } from "./utils/pointCloudGeometry";
-import { useTransparentSurface } from "./scene/sceneNodeHooks";
 import { ViewerContext } from "./ViewerContext";
-import { geometryRadius, MeshBatch } from "./scene/MeshBatch";
-import { InstanceSource, MIN_INSTANCE_SCALE } from "./scene/AutoInstancer";
+import { MIN_INSTANCE_SCALE } from "./scene/AutoInstancer";
+import {
+  InstanceAppearance,
+  InstanceSource,
+  MeshBatch,
+} from "./scene/MeshBatch";
 import { drawnLayers, raycastOnlyLayers } from "./scene/raycastOnly";
 import { useInstanceSource } from "./scene/useInstanceSource";
 import {
@@ -397,13 +400,9 @@ function FrameAxes(props: {
   );
 
   const [sx, sy, sz] = props.scale;
-  const appearance = React.useMemo(
-    () => ({
-      color: 0xffffff,
-      scale: [sx, sy, sz],
-      radius: geometryRadius(geometry) * Math.max(sx, sy, sz),
-    }),
-    [geometry, sx, sy, sz],
+  const appearance = React.useMemo<InstanceAppearance>(
+    () => ({ color: 0xffffff, scale: [sx, sy, sz] }),
+    [sx, sy, sz],
   );
   const mode = useInstanceSource(
     props.source,
@@ -658,7 +657,6 @@ export const ViserImage = React.forwardRef<
     message.props._format,
     message.props._data,
   );
-  useTransparentSurface(true);
   return (
     <group ref={ref}>
       <group scale={normalizeScale(message.props.scale)}>

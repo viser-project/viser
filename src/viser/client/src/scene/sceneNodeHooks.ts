@@ -22,12 +22,3 @@ export function useMarkTransformsDirty(deps: React.DependencyList): void {
     if (name !== undefined) sceneNodeGraph.markTransformsDirty(name);
   }, [sceneNodeGraph, name, ...deps]);
 }
-
-/** Declare whether a component draws a transparent surface.
- * See `AutoInstancer.addTransparentSurface()`. */
-export function useTransparentSurface(active: boolean): void {
-  const { autoInstancer } = React.useContext(ViewerContext)!;
-  React.useLayoutEffect(() => {
-    if (active) return autoInstancer.addTransparentSurface();
-  }, [autoInstancer, active]);
-}

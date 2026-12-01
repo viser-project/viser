@@ -7,12 +7,8 @@ import {
   StandardMaterialProps,
 } from "../mesh/meshMaterialUtils";
 import { OutlinesIfHovered } from "../OutlinesIfHovered";
-import {
-  InstanceSource,
-  MAX_INSTANCED_VERTICES,
-  MIN_INSTANCE_SCALE,
-} from "./AutoInstancer";
-import { geometryRadius, MeshBatch } from "./MeshBatch";
+import { MAX_INSTANCED_VERTICES, MIN_INSTANCE_SCALE } from "./AutoInstancer";
+import { InstanceAppearance, InstanceSource, MeshBatch } from "./MeshBatch";
 import { drawnLayers, raycastOnlyLayers } from "./raycastOnly";
 import { InstancingSpec, useInstanceSource } from "./useInstanceSource";
 
@@ -53,13 +49,9 @@ export const PrimitiveMesh = React.forwardRef<
     typeof receiveShadow !== "number" &&
     Math.min(sx, sy, sz) > MIN_INSTANCE_SCALE &&
     geometry.attributes.position.count <= MAX_INSTANCED_VERTICES;
-  const appearance = React.useMemo(
-    () => ({
-      color,
-      scale: [sx, sy, sz],
-      radius: geometryRadius(geometry) * Math.max(sx, sy, sz),
-    }),
-    [geometry, color, sx, sy, sz],
+  const appearance = React.useMemo<InstanceAppearance>(
+    () => ({ color, scale: [sx, sy, sz] }),
+    [color, sx, sy, sz],
   );
   const spec: InstancingSpec | null = eligible
     ? {

@@ -137,20 +137,15 @@ function RendererSetup() {
 /** Objects for scene nodes that are drawn as part of a batch. */
 function AutoInstancedObjects() {
   const { autoInstancer } = React.useContext(ViewerContext)!;
-  const size = useThree((state) => state.size);
   const scene = useThree((state) => state.scene);
   React.useLayoutEffect(() => {
     // Runs after three.js updates world matrices, and before it decides what to
     // draw. This includes renders to images.
-    scene.onBeforeRender = (_renderer, _scene, camera) =>
-      autoInstancer.flush(camera);
+    scene.onBeforeRender = () => autoInstancer.flush();
     return () => {
       scene.onBeforeRender = () => {};
     };
   }, [scene, autoInstancer]);
-  React.useLayoutEffect(() => {
-    autoInstancer.setViewportSize(size.width, size.height);
-  }, [autoInstancer, size]);
   return <primitive object={autoInstancer.group} />;
 }
 

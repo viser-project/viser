@@ -52,37 +52,6 @@ export function ViserInputComponent({
   );
 }
 
-// Labels never change when values do.
-const LabelText = React.memo(function LabelText(props: {
-  uuid: string;
-  label: string;
-}) {
-  return (
-    <Text
-      c="dimmed"
-      style={{
-        fontSize: "0.875em",
-        fontWeight: "450",
-        lineHeight: "1.375em",
-        letterSpacing: "-0.75px",
-        width: "100%",
-        boxSizing: "content-box",
-        overflowWrap: "anywhere",
-      }}
-      unselectable="off"
-    >
-      <label htmlFor={props.uuid}>
-        {props.label.split(/(?<=[_\-/.])/).map((part, i) => (
-          <React.Fragment key={i}>
-            {i > 0 && <wbr />}
-            {part}
-          </React.Fragment>
-        ))}
-      </label>
-    </Text>
-  );
-});
-
 /** GUI input with a label horizontally placed to the left of it. */
 function LabeledInput(props: {
   uuid: string;
@@ -101,7 +70,28 @@ function LabeledInput(props: {
           position: "relative",
         }}
       >
-        <LabelText uuid={props.uuid} label={props.label} />
+        <Text
+          c="dimmed"
+          style={{
+            fontSize: "0.875em",
+            fontWeight: "450",
+            lineHeight: "1.375em",
+            letterSpacing: "-0.75px",
+            width: "100%",
+            boxSizing: "content-box",
+            overflowWrap: "anywhere",
+          }}
+          unselectable="off"
+        >
+          <label htmlFor={props.uuid}>
+            {props.label.split(/(?<=[_\-/.])/).map((part, i) => (
+              <React.Fragment key={i}>
+                {i > 0 && <wbr />}
+                {part}
+              </React.Fragment>
+            ))}
+          </label>
+        </Text>
       </Box>
       <Box style={{ flexGrow: 1 }}>{props.input}</Box>
     </Flex>

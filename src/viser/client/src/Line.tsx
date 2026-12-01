@@ -19,8 +19,6 @@ import {
 } from "three-stdlib";
 import { ForwardRefComponent } from "@react-three/drei/helpers/ts-utils";
 import type { LineSegmentsMessage } from "./WebsocketMessages";
-import { drawnLayers, raycastOnlyLayers } from "./scene/raycastOnly";
-import { useTransparentSurface } from "./scene/sceneNodeHooks";
 import { normalizeScale } from "./utils/normalizeScale";
 
 export type LineProps = {
@@ -28,10 +26,6 @@ export type LineProps = {
   vertexColors?: Uint8Array; // length must be n * 3, values 0-255 for RGB
   lineWidth?: number;
   segments?: boolean;
-  /** Raycast against this line, but don't draw it. Only for segments. */
-  raycastOnly?: boolean;
-  /** Draw the antialiasing skirt of a line in world units. */
-  skirt?: boolean;
 } & Omit<LineMaterialParameters, "vertexColors" | "color"> &
   Omit<ThreeElement<typeof Line2>, "args"> &
   Omit<ThreeElement<typeof LineMaterial>, "color" | "vertexColors" | "args"> & {
@@ -53,8 +47,6 @@ export const Line: ForwardRefComponent<LineProps, Line2 | LineSegments2> =
         segments,
         dashed,
         worldUnits,
-        raycastOnly = false,
-        skirt = true,
         ...rest
       },
       ref,
@@ -86,11 +78,9 @@ export const Line: ForwardRefComponent<LineProps, Line2 | LineSegments2> =
         };
       }, [lineGeom]);
 
-      // Distances are only used for dashes. They're slow to compute, and need an
-      // extra buffer.
       React.useLayoutEffect(() => {
-        if (dashed) lineRef.current?.computeLineDistances();
-      }, [lineGeom, dashed]);
+        lineRef.current?.computeLineDistances();
+      }, [lineGeom]);
 
       // Handle dashed defines via ref (can't be expressed as a prop).
       React.useLayoutEffect(() => {
@@ -118,7 +108,7 @@ export const Line: ForwardRefComponent<LineProps, Line2 | LineSegments2> =
       // patchLineMaterial): the fringe material re-draws the line with a
       // smooth edge falloff, depth-tested but not depth-written, on top of
       // the opaque depth-anchoring core.
-      const showFringe = (worldUnits ?? false) && !(dashed ?? false) && skirt;
+      const showFringe = (worldUnits ?? false) && !(dashed ?? false);
       // The fringe define is applied via callback ref rather than an effect
       // keyed on showFringe: the fringe material remounts when the
       // segments/dashed JSX branch flips while showFringe stays true, and an
@@ -185,11 +175,7 @@ export const Line: ForwardRefComponent<LineProps, Line2 | LineSegments2> =
       if (segments) {
         return (
           <>
-            <lineSegments2
-              ref={setLineRef}
-              layers={raycastOnly ? raycastOnlyLayers : drawnLayers}
-              {...rest}
-            >
+            <lineSegments2 ref={setLineRef} {...rest}>
               <primitive object={lineGeom} attach="geometry" />
               {materialJsx}
             </lineSegments2>
@@ -246,8 +232,6 @@ export const LineSegments = React.forwardRef<
     }
   }, [colorArray]);
 
-  // Includes antialiasing skirts.
-  useTransparentSurface(props.thickness_units === "world");
   return (
     <group ref={ref}>
       <group scale={normalizeScale(props.scale)}>

@@ -3,14 +3,11 @@ shouldn't be observable."""
 
 from __future__ import annotations
 
-import base64
 import threading
-from typing import Any, Callable, Literal
+from typing import Any, Callable
 
-import imageio.v3 as iio
 import numpy as np
 import pytest
-import trimesh
 from playwright.sync_api import Page
 
 import viser
@@ -19,8 +16,7 @@ from .utils import canvas_center, get_client_handle, wait_for_scene_node
 
 Q = (0.9238795, 0.3826834, 0.0, 0.0)
 
-# Groups need to have this many members to be batched.
-ACTIVATE_AT = 64
+# Groups need at least 64 members to be batched.
 NUM_NODES = 80
 
 # Groups for batches are children of a group with this name.
@@ -29,13 +25,17 @@ JS_NUM_BATCHES = """
 """
 
 
-JS_NUM_LINE_PASSES = """
-() => {
-    let count = 0;
-    window.__viserMutable.scene.getObjectByName("autoInstancer").traverse((child) => {
-        if (child.isLineSegments2) count++;
+JS_DRAWN_MATERIALS = """
+(prefix) => {
+  const out = [];
+  for (const [name, node] of Object.entries(window.__viserMutable.nodeRefFromName)) {
+    if (!name.startsWith(prefix)) continue;
+    node.traverse((o) => {
+      if (o.isMesh && o.layers.isEnabled(0))
+        out.push([o.material.type, o.material.color.getHex()]);
     });
-    return count;
+  }
+  return out;
 }
 """
 
@@ -79,24 +79,6 @@ def _add_cylinder(server: viser.ViserServer, name: str, i: int, group: int) -> A
     )
 
 
-def _add_mesh(server: viser.ViserServer, name: str, i: int, group: int) -> Any:
-    return server.scene.add_mesh_simple(
-        name,
-        vertices=np.array(
-            [[0, 0, 0], [0.3, 0, 0], [0, 0.2 + 0.003 * i, 0], [0, 0, 0.2]]
-        ),
-        faces=np.array([[0, 1, 2], [0, 1, 3], [0, 2, 3], [1, 2, 3]]),
-        color=(i * 3, 255 - i * 3, 100),
-        material="unlit",
-        side="double",
-        cast_shadow=False,
-        receive_shadow=False,
-        flat_shading=group == 1,
-        wxyz=Q,
-        position=_position(i),
-    )
-
-
 def _add_frame(server: viser.ViserServer, name: str, i: int, group: int) -> Any:
     return server.scene.add_frame(
         name,
@@ -122,7 +104,7 @@ def _render(
     ).astype(np.int32)
 
 
-@pytest.mark.parametrize("add", [_add_box, _add_cylinder, _add_mesh, _add_frame])
+@pytest.mark.parametrize("add", [_add_box, _add_cylinder, _add_frame])
 def test_batched_matches_individual(
     viser_server: viser.ViserServer, viser_page: Page, add: AddFn
 ) -> None:
@@ -188,100 +170,7 @@ def test_batched_matches_individual(
         assert (np.abs(a - b).max(axis=-1) > 16).mean() < 0.002, step
 
 
-def _live_canvas(page: Page) -> np.ndarray:
-    url = page.evaluate("window.__viserMutable.canvas.toDataURL('image/png')")
-    png = base64.b64decode(url.split(",")[1])
-    return iio.imread(png, extension=".png").astype(np.int32)
-
-
-@pytest.mark.parametrize("units", ["world", "screen"])
-@pytest.mark.parametrize("surface", [False, True])
-@pytest.mark.parametrize(
-    "origin", [(0.0, 0.0, 0.0), (500_000.0, 4_100_000.0, 100.0)], ids=["near", "far"]
-)
-def test_batched_frustums_match_individual(
-    viser_server: viser.ViserServer,
-    viser_page: Page,
-    units: Literal["world", "screen"],
-    surface: bool,
-    origin: tuple[float, float, float],
-) -> None:
-    """Antialiased edges of lines in world units need to be sorted, relative to each
-    other and to other transparent surfaces. This is true both in renders and in the
-    live view. The latter has a reversed depth buffer."""
-    client = get_client_handle(viser_server)
-    viser_page.evaluate("window.__viserTestpoints.devSettings.set({ fixedDpr: 1 })")
-    if surface:
-        viser_server.scene.add_grid("/grid", width=6.0, height=6.0, position=origin)
-    client.camera.position = (origin[0], origin[1] - 4.0, origin[2] + 2.0)
-    client.camera.look_at = origin
-
-    def scenario(batched: bool) -> list[np.ndarray]:
-        root = viser_server.scene.add_frame("/root", show_axes=False, position=origin)
-        rng = np.random.default_rng(0)
-
-        def add(name: str, position: Any) -> viser.CameraFrustumHandle:
-            wxyz = rng.normal(size=4)
-            return viser_server.scene.add_camera_frustum(
-                f"/root/{name}",
-                fov=1.0,
-                aspect=1.3,
-                scale=0.6,
-                color=tuple(rng.integers(0, 256, 3).tolist()),
-                thickness=float(
-                    rng.choice([0.02, 0.06] if units == "world" else [2, 3])
-                ),
-                thickness_units=units,
-                wxyz=wxyz / np.linalg.norm(wxyz),
-                position=position,
-            )
-
-        # Not enough for a batch, unless there are others that are out of view.
-        handles = [add(f"{i}", rng.uniform(-1.0, 1.0, 3)) for i in range(60)]
-        wait_for_scene_node(viser_page, "/root/59")
-        if batched:
-            for i in range(40):
-                add(f"hidden_{i}", (0.0, 0.0, 100.0))
-            wait_for_scene_node(viser_page, "/root/hidden_39")
-        rng = np.random.default_rng(1)
-
-        out = []
-        for step in range(3):
-            if step == 1:
-                for i, handle in enumerate(handles):
-                    handle.visible = i % 3 != 0
-                    if i % 3 == 1:
-                        handle.position = rng.uniform(-1.0, 1.0, 3)
-                    if i % 5 == 0:
-                        handle.color = (0, 0, 255)
-                    if i % 5 == 1:
-                        handle.scale = 0.3
-                    if i % 5 == 2:
-                        handle.thickness *= 2.0
-            elif step == 2:
-                root.wxyz = Q
-                for i, handle in enumerate(handles):
-                    handle.visible = True
-                    if i % 7 == 0:
-                        handle.remove()
-            viser_page.wait_for_timeout(1000)
-            out.append(_render(client, origin))
-            assert (viser_page.evaluate(JS_NUM_BATCHES) > 0) == batched
-            viser_page.wait_for_timeout(500)
-            out.append(_live_canvas(viser_page))
-        root.remove()
-        viser_page.wait_for_timeout(500)
-        return out
-
-    batched = scenario(True)
-    individual = scenario(False)
-    for step, (a, b) in enumerate(zip(batched, individual)):
-        drawn = (b[..., 3] > 0).sum()
-        assert drawn > 1000
-        assert (np.abs(a - b).max(axis=-1) > 16).sum() / drawn < 0.01, step
-
-
-@pytest.mark.parametrize("add", [_add_box, _add_mesh, _add_frame])
+@pytest.mark.parametrize("add", [_add_box, _add_frame])
 def test_batches_are_precise_far_from_origin(
     viser_server: viser.ViserServer, viser_page: Page, add: AddFn
 ) -> None:
@@ -334,166 +223,37 @@ def test_visibility_does_not_change_draw_order(
         np.testing.assert_array_equal(_render(client), before)
 
 
-def test_coplanar_meshes_are_drawn_in_order(
-    viser_server: viser.ViserServer, viser_page: Page
-) -> None:
-    """The order shouldn't depend on the camera."""
-    client = get_client_handle(viser_server)
-    viser_page.evaluate("window.__viserTestpoints.devSettings.set({ fixedDpr: 1 })")
-    rng = np.random.default_rng(0)
-    centers = rng.uniform(-2.0, 2.0, (NUM_NODES, 3)) * (1.0, 1.0, 0.0)
-
-    def render(batched: bool) -> np.ndarray:
-        prefix = f"/batched_{batched}"
-        root = viser_server.scene.add_frame(prefix, show_axes=False)
-        for i in range(NUM_NODES):
-            viser_server.scene.add_mesh_simple(
-                f"{prefix}/{i}",
-                centers[i] + [[-1, -1, 0], [1, -1, 0], [1, 1, 0], [-1, 1, 0]],
-                np.array([[0, 1, 2], [0, 2, 3]]),
-                color=(i * 3, 255 - i * 3, 100),
-                material="unlit",
-                side="double",
-                cast_shadow=False,
-                receive_shadow=False,
-                flat_shading=not batched and i % 2 == 1,
-            )
-        wait_for_scene_node(viser_page, f"{prefix}/{NUM_NODES - 1}")
-        out = client.get_render(
-            height=200,
-            width=300,
-            wxyz=(0.0, 1.0, 0.0, 0.0),
-            position=(0.5, 0.3, 6.0),
-            fov=1.0,
-            transport_format="png",
-        ).astype(np.int32)
-        assert (viser_page.evaluate(JS_NUM_BATCHES) > 0) == batched
-        root.remove()
-        return out
-
-    a, b = render(True), render(False)
-    assert (np.abs(a - b).max(axis=-1) > 16).mean() < 0.002
-
-
-def test_invalid_faces_are_not_batched(
-    viser_server: viser.ViserServer, viser_page: Page
-) -> None:
-    """Indices that are out of range would refer to vertices of other meshes."""
-    client = get_client_handle(viser_server)
-    for i in range(NUM_NODES):
-        viser_server.scene.add_mesh_simple(
-            f"/meshes/{i}", np.eye(3), np.array([[0, 1, 2], [0, 1, 9]])
-        )
-    wait_for_scene_node(viser_page, f"/meshes/{NUM_NODES - 1}")
-    _render(client)
-    assert viser_page.evaluate(JS_NUM_BATCHES) == 0
-
-
-@pytest.mark.parametrize("kind", ["vertices", "faces", "subdivisions", "scale"])
+@pytest.mark.parametrize("kind", ["subdivisions", "scale", "opacity", "spread"])
 def test_unsuitable_nodes_are_not_batched(
     viser_server: viser.ViserServer, viser_page: Page, kind: str
 ) -> None:
-    """Batching dense nodes would cost memory and prevent culling. Shaders would
-    underflow for tiny scales."""
     client = get_client_handle(viser_server)
-
-    def add(i: int, suitable: bool) -> None:
-        name = f"/{suitable}/{i}"
-        if kind == "subdivisions":
-            viser_server.scene.add_icosphere(name, subdivisions=3 if suitable else 9)
-            return
-        num_vertices, num_faces, scale = 1024, 2048, 1.0
-        if not suitable:
-            num_vertices += kind == "vertices"
-            num_faces += kind == "faces"
-            scale = 1e-13 if kind == "scale" else 1.0
-        viser_server.scene.add_mesh_simple(
-            name,
-            0.01 * np.random.default_rng(i).uniform(size=(num_vertices, 3)),
-            np.tile([[0, 1, 2]], (num_faces, 1)),
-            scale=scale,
-        )
 
     for suitable in (False, True):
-        for i in range(ACTIVATE_AT):
-            add(i, suitable)
-        wait_for_scene_node(viser_page, f"/{suitable}/{ACTIVATE_AT - 1}")
-        _render(client)
+        viser_server.scene.add_frame(f"/{suitable}", show_axes=False)
+        for i in range(NUM_NODES):
+            x, y, z = _position(i)
+            handle = viser_server.scene.add_icosphere(
+                f"/{suitable}/{i}", radius=0.1, position=(x, y, z)
+            )
+            if suitable:
+                continue
+            if kind == "subdivisions":
+                handle.subdivisions = 9
+            elif kind == "scale":
+                handle.scale = 1e-13
+            elif kind == "opacity":
+                handle.opacity = 0.5
+            elif kind == "spread":
+                # Too far apart for single precision.
+                handle.position = (x * 1e6, y, z)
+        wait_for_scene_node(viser_page, f"/{suitable}/{NUM_NODES - 1}")
+        for _ in range(3):
+            _render(client)
+        num_drawn = viser_page.evaluate(JS_DRAWN_MATERIALS, f"/{suitable}/")
+        assert (len(num_drawn) == 0) == suitable
         assert (viser_page.evaluate(JS_NUM_BATCHES) > 0) == suitable
-
-
-@pytest.mark.parametrize(
-    "kind",
-    [
-        "filled",
-        "shadow",
-        "opacity",
-        "image",
-        "frustum_image",
-        "grid",
-        "glb",
-        "lines",
-        "spline",
-        "transform_controls",
-    ],
-)
-def test_line_skirts_are_not_batched_with_transparent_surfaces(
-    viser_server: viser.ViserServer, viser_page: Page, kind: str
-) -> None:
-    """Antialiased edges need to be sorted relative to transparent surfaces."""
-    client = get_client_handle(viser_server)
-    for i in range(NUM_NODES):
-        viser_server.scene.add_camera_frustum(
-            f"/frustums/{i}",
-            fov=1.0,
-            aspect=1.0,
-            scale=0.2,
-            thickness=0.01,
-            thickness_units="world",
-            position=_position(i),
-        )
-    wait_for_scene_node(viser_page, f"/frustums/{NUM_NODES - 1}")
-    _render(client)
-    assert viser_page.evaluate(JS_NUM_LINE_PASSES) == 2
-    surface: viser.SceneNodeHandle
-    if kind == "filled":
-        surface = viser_server.scene.add_camera_frustum(
-            "/surface", fov=1.0, aspect=1.0, variant="filled"
-        )
-    elif kind == "shadow":
-        surface = viser_server.scene.add_box("/surface", receive_shadow=0.5)
-    elif kind == "opacity":
-        surface = viser_server.scene.add_box("/surface", opacity=0.5)
-    elif kind == "image":
-        surface = viser_server.scene.add_image(
-            "/surface", np.zeros((4, 4, 3), np.uint8), 1.0, 1.0
-        )
-    elif kind == "frustum_image":
-        surface = viser_server.scene.add_camera_frustum(
-            "/surface", fov=1.0, aspect=1.0, image=np.zeros((4, 4, 3), np.uint8)
-        )
-    elif kind == "grid":
-        surface = viser_server.scene.add_grid("/surface")
-    elif kind == "lines":
-        surface = viser_server.scene.add_line_segments(
-            "/surface", np.zeros((2, 2, 3)), (0, 0, 0), thickness_units="world"
-        )
-    elif kind == "spline":
-        surface = viser_server.scene.add_spline_catmull_rom(
-            "/surface", np.eye(3), thickness_units="world"
-        )
-    elif kind == "transform_controls":
-        surface = viser_server.scene.add_transform_controls("/surface")
-    else:
-        mesh = trimesh.creation.box()
-        mesh.visual.vertex_colors = np.full((len(mesh.vertices), 4), 100, np.uint8)
-        surface = viser_server.scene.add_mesh_trimesh("/surface", mesh)
-    wait_for_scene_node(viser_page, "/surface")
-    _render(client)
-    assert viser_page.evaluate(JS_NUM_LINE_PASSES) == 1
-    surface.remove()
-    _render(client)
-    assert viser_page.evaluate(JS_NUM_LINE_PASSES) == 2
+        viser_server.scene.remove_by_name(f"/{suitable}")
 
 
 def _click_until(
@@ -625,21 +385,6 @@ def test_removed_nodes_are_not_retained(
         if before - heap_mb() > expected:
             return
     raise AssertionError("Buffers are still retained.")
-
-
-JS_DRAWN_MATERIALS = """
-(prefix) => {
-  const out = [];
-  for (const [name, node] of Object.entries(window.__viserMutable.nodeRefFromName)) {
-    if (!name.startsWith(prefix)) continue;
-    node.traverse((o) => {
-      if (o.isMesh && o.layers.isEnabled(0))
-        out.push([o.material.type, o.material.color.getHex()]);
-    });
-  }
-  return out;
-}
-"""
 
 
 def test_clickable_nodes_keep_their_materials(

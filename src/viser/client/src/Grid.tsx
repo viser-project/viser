@@ -11,7 +11,6 @@
 
 import * as React from "react";
 import * as THREE from "three";
-import { useTransparentSurface } from "./scene/sceneNodeHooks";
 import { useFrame } from "@react-three/fiber";
 
 const vertexShader = /* glsl */ `
@@ -259,8 +258,6 @@ export const Grid = React.forwardRef<THREE.Mesh, GridProps>(function Grid(
     shadowOpacity,
     side,
   ]);
-
-  useTransparentSurface(true);
 
   useFrame((state) => {
     const mesh = ref.current;

@@ -1,11 +1,7 @@
 import React from "react";
 import { ViewerContext } from "../ViewerContext";
-import {
-  BatchEntry,
-  InstanceAppearance,
-  InstanceBatch,
-  InstanceSource,
-} from "./AutoInstancer";
+import { BatchEntry } from "./AutoInstancer";
+import { InstanceAppearance, InstanceSource, MeshBatch } from "./MeshBatch";
 import { HoverableContext } from "../HoverContext";
 import { useDrawable, useMarkTransformsDirty } from "./sceneNodeHooks";
 
@@ -13,9 +9,8 @@ import { useDrawable, useMarkTransformsDirty } from "./sceneNodeHooks";
 export type InstancingSpec = {
   /** Describes everything that members of the batch need to have in common. */
   key: string;
-  makeBatch: () => InstanceBatch;
-  /** Appearance of this instance, which needs to match the kind of batch. Should
-   * be memoized. */
+  makeBatch: () => MeshBatch;
+  /** Should be memoized. */
   appearance: InstanceAppearance;
 };
 
@@ -64,7 +59,7 @@ export function useInstanceSource(
   React.useLayoutEffect(() => {
     if (source.appearance === appearance) return;
     source.appearance = appearance;
-    source.batch?.updateAppearance(source);
+    source.batch?.update(source);
   }, [source, appearance]);
 
   const active = React.useSyncExternalStore(

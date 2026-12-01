@@ -1139,106 +1139,104 @@ export function FrameSynchronizedMessageHandler() {
       const guiUpdates: { uuid: string; updates: { [key: string]: any } }[] =
         [];
 
-      const handleBatchMessage = (msg: Message) => {
-        // An add or variant remove flips the name's variant topology at
-        // receive time; parked updates for it must land first to keep
-        // wire order (see the drainFor contract).
-        if (isSceneNodeMessage(msg) || msg.type === "RemoveSceneNodeMessage") {
-          parked.drainFor(msg.name);
-        }
-        const result = handleMessage(msg);
-        if (result === undefined) return;
-        switch (result.kind) {
-          case "sceneNodeAttrUpdate": {
-            parked.parkAttr(
-              ownerOf(msg as { owner?: string }),
-              result.targetNode,
-              result.updates,
-            );
-            break;
+      viewer.sceneTreeActions.batch(() => {
+        for (const msg of processBatch) {
+          // An add or variant remove flips the name's variant topology at
+          // receive time; parked updates for it must land first to keep
+          // wire order (see the drainFor contract).
+          if (
+            isSceneNodeMessage(msg) ||
+            msg.type === "RemoveSceneNodeMessage"
+          ) {
+            parked.drainFor(msg.name);
           }
-          case "sceneNodePropsUpdate": {
-            parked.parkProps(
-              ownerOf(msg as { owner?: string }),
-              result.targetNode,
-              result.propsUpdates,
-            );
-            break;
-          }
-          case "guiUpdate":
-            guiUpdates.push(result);
-            break;
-        }
-      };
-      viewer.guiActions.batch(() => {
-        viewer.sceneTreeActions.batch(() => {
-          processBatch.forEach(handleBatchMessage);
-
-          // Apply all accumulated scene tree updates in a single set().
-          const { mergedUpdates, visibilityNames } = parked.flush();
-          viewer.useSceneTree.set(mergedUpdates);
-
-          // Recompute effective visibility for nodes whose visibility change
-          // actually merged into an effective variant (updates consumed into
-          // a shadow slot don't affect what renders). This needs to be done
-          // after updates are applied.
-          for (const name of visibilityNames) {
-            viewer.sceneTreeActions.computeEffectiveVisibility(name);
-          }
-        });
-
-        // Apply all accumulated GUI config updates in a single set().
-        if (guiUpdates.length > 0) {
-          const configUpdates: Record<string, GuiComponentMessage | undefined> =
-            {};
-          // Containers sort by guiOrderFromUuid (written at add time), so an
-          // `order` update must also land there or the new order renders only
-          // after a reconnect.
-          const orderUpdates: Record<string, number> = {};
-          const panelSnapshot = viewer.useGui.get().panels;
-          for (const { uuid, updates } of guiUpdates) {
-            // Standalone panels live in their own store (not configStore), and
-            // their tab/visibility updates also arrive as GuiUpdateMessages.
-            // Route those to updatePanel.
-            if (uuid in panelSnapshot) {
-              viewer.guiActions.updatePanel(uuid, updates);
-              continue;
-            }
-            const current =
-              configUpdates[uuid] ?? viewer.useGuiConfig.get(uuid);
-            if (current === undefined) {
-              console.error(
-                `Tried to update non-existent component '${uuid}'`,
-                updates,
+          const result = handleMessage(msg);
+          if (result === undefined) continue;
+          switch (result.kind) {
+            case "sceneNodeAttrUpdate": {
+              parked.parkAttr(
+                ownerOf(msg as { owner?: string }),
+                result.targetNode,
+                result.updates,
               );
-              continue;
+              break;
             }
-            const updated = applyGuiConfigUpdate(current, updates);
-            if (updated !== current) {
-              configUpdates[uuid] = updated;
+            case "sceneNodePropsUpdate": {
+              parked.parkProps(
+                ownerOf(msg as { owner?: string }),
+                result.targetNode,
+                result.propsUpdates,
+              );
+              break;
             }
-            if ("order" in updates && typeof updates.order === "number") {
-              orderUpdates[uuid] = updates.order;
-            }
+            case "guiUpdate":
+              guiUpdates.push(result);
+              break;
           }
-          if (Object.keys(configUpdates).length > 0) {
-            viewer.useGuiConfig.set(configUpdates);
-          }
-          viewer.useGui.set((state) => {
-            const changed = Object.entries(orderUpdates).filter(
-              ([uuid, order]) =>
-                !Object.is(state.guiOrderFromUuid[uuid], order),
-            );
-            if (changed.length === 0) return {};
-            return {
-              guiOrderFromUuid: {
-                ...state.guiOrderFromUuid,
-                ...Object.fromEntries(changed),
-              },
-            };
-          });
+        }
+
+        // Apply all accumulated scene tree updates in a single set().
+        const { mergedUpdates, visibilityNames } = parked.flush();
+        viewer.useSceneTree.set(mergedUpdates);
+
+        // Recompute effective visibility for nodes whose visibility change
+        // actually merged into an effective variant (updates consumed into
+        // a shadow slot don't affect what renders). This needs to be done
+        // after updates are applied.
+        for (const name of visibilityNames) {
+          viewer.sceneTreeActions.computeEffectiveVisibility(name);
         }
       });
+
+      // Apply all accumulated GUI config updates in a single set().
+      if (guiUpdates.length > 0) {
+        const configUpdates: Record<string, GuiComponentMessage | undefined> =
+          {};
+        // Containers sort by guiOrderFromUuid (written at add time), so an
+        // `order` update must also land there or the new order renders only
+        // after a reconnect.
+        const orderUpdates: Record<string, number> = {};
+        const panelSnapshot = viewer.useGui.get().panels;
+        for (const { uuid, updates } of guiUpdates) {
+          // Standalone panels live in their own store (not configStore), and
+          // their tab/visibility updates also arrive as GuiUpdateMessages.
+          // Route those to updatePanel.
+          if (uuid in panelSnapshot) {
+            viewer.guiActions.updatePanel(uuid, updates);
+            continue;
+          }
+          const current = configUpdates[uuid] ?? viewer.useGuiConfig.get(uuid);
+          if (current === undefined) {
+            console.error(
+              `Tried to update non-existent component '${uuid}'`,
+              updates,
+            );
+            continue;
+          }
+          const updated = applyGuiConfigUpdate(current, updates);
+          if (updated !== current) {
+            configUpdates[uuid] = updated;
+          }
+          if ("order" in updates && typeof updates.order === "number") {
+            orderUpdates[uuid] = updates.order;
+          }
+        }
+        if (Object.keys(configUpdates).length > 0) {
+          viewer.useGuiConfig.set(configUpdates);
+        }
+        viewer.useGui.set((state) => {
+          const changed = Object.entries(orderUpdates).filter(
+            ([uuid, order]) => !Object.is(state.guiOrderFromUuid[uuid], order),
+          );
+          if (changed.length === 0) return {};
+          return {
+            guiOrderFromUuid: {
+              ...state.guiOrderFromUuid,
+              ...Object.fromEntries(changed),
+            },
+          };
+        });
+      }
 
       // A render request that arrived with no messages in front of it has
       // nothing waiting on a React commit: skip "commit_wait" so the
