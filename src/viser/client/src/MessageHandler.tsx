@@ -465,6 +465,12 @@ function useMessageHandler() {
         return;
       }
 
+      // Show/hide the view helper.
+      case "ViewHelperMessage": {
+        viewer.useEnvironment.set({ viewHelper: message });
+        return;
+      }
+
       // Disable/enable default lighting.
       case "EnableLightsMessage": {
         viewer.useEnvironment.set({

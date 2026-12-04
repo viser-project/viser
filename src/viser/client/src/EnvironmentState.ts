@@ -1,6 +1,10 @@
 import React from "react";
 import { createStore } from "./store";
-import { EnvironmentMapMessage, FogMessage } from "./WebsocketMessages";
+import {
+  EnvironmentMapMessage,
+  FogMessage,
+  ViewHelperMessage,
+} from "./WebsocketMessages";
 
 export type EnvironmentState = {
   enableDefaultLights: boolean;
@@ -10,6 +14,9 @@ export type EnvironmentState = {
    * ("city"); a message with `hdri_data: null` disables the map entirely. */
   environmentMap: EnvironmentMapMessage | null;
   fog: FogMessage;
+  /** Axes gizmo in a corner of the viewport; off unless the server enables
+   * it. */
+  viewHelper: ViewHelperMessage;
 };
 
 /** The server-un-configured defaults. Exported so playback can restore them
@@ -26,6 +33,11 @@ export function defaultEnvironmentState(): EnvironmentState {
       far: 50.0,
       color: [255, 255, 255],
       enabled: false,
+    },
+    viewHelper: {
+      type: "ViewHelperMessage",
+      enabled: false,
+      placement: "bottom-right",
     },
   };
 }

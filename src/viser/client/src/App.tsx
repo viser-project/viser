@@ -56,6 +56,7 @@ import { useEnvironmentState } from "./EnvironmentState";
 import { useDevSettingsStore } from "./DevSettingsStore";
 import { useInitialCameraState } from "./InitialCameraState";
 import { useThrottledMessageSender } from "./WebsocketUtils";
+import { ViewHelper } from "./ViewHelper";
 import { rayToViserCoords } from "./WorldTransformUtils";
 import { theme } from "./AppTheme";
 import { FrameSynchronizedMessageHandler } from "./MessageHandler";
@@ -849,6 +850,9 @@ function ViewerCanvas({ children }: { children: React.ReactNode }) {
         frameloop="demand"
       >
         {!inView && <DisableRender />}
+        {/* The view helper's <Hud> renders every frame it gets, which would
+        defeat <DisableRender>, so it is only mounted while in view. */}
+        {inView && <ViewHelper />}
         {sceneContents}
       </Canvas>
     </div>

@@ -1022,6 +1022,29 @@ class SceneApi:
             _messages.EnableLightsMessage(enabled, cast_shadow)
         )
 
+    def configure_view_helper(
+        self,
+        enabled: bool = True,
+        *,
+        placement: Literal[
+            "top-left", "top-right", "bottom-left", "bottom-right"
+        ] = "bottom-right",
+    ) -> None:
+        """Configure the view helper, an axes gizmo in a corner of the viewport.
+
+        The view helper shows the orientation of the world axes from the
+        current camera. Clicking one of its axes turns the camera to look at
+        the orbit target along that axis, which makes it quick to switch
+        between front, side and top views.
+
+        Args:
+            enabled: Whether the view helper is shown.
+            placement: Corner of the viewport to place the view helper in.
+        """
+        self._websock_interface.queue_message(
+            _messages.ViewHelperMessage(enabled=enabled, placement=placement)
+        )
+
     if not TYPE_CHECKING:
 
         def enable_default_lights(self, *args, **kwargs) -> None:

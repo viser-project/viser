@@ -897,6 +897,16 @@ class EnableLightsMessage(Message, include_in_scene_serialization=True):
 
 
 @dataclasses.dataclass
+class ViewHelperMessage(Message, include_in_scene_serialization=True):
+    """Configure the view helper: an axes gizmo in a corner of the viewport
+    that shows the world axes and turns the camera to an axis-aligned view
+    when one of them is clicked."""
+
+    enabled: bool
+    placement: Literal["top-left", "top-right", "bottom-left", "bottom-right"]
+
+
+@dataclasses.dataclass
 class MeshMessage(_CreateSceneNodeMessage):
     """Mesh message.
 

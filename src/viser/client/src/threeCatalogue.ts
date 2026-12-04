@@ -34,6 +34,8 @@ export const viserThreeCatalogue = {
   SkinnedMesh: THREE.SkinnedMesh,
   SphereGeometry: THREE.SphereGeometry,
   SpotLight: THREE.SpotLight,
+  Sprite: THREE.Sprite,
+  SpriteMaterial: THREE.SpriteMaterial,
 };
 
 /** Rendered by the drei components viser uses, found by scanning their dist
@@ -41,9 +43,11 @@ export const viserThreeCatalogue = {
  * cylinderGeometry, sphereGeometry, planeGeometry, mesh, group), Html
  * (shaderMaterial, planeGeometry, mesh, group), and Instances
  * (instancedBufferAttribute, instancedMesh, group; drei extends its own
- * PositionMesh). */
+ * PositionMesh), and OrthographicCamera (orthographicCamera; used by the view
+ * helper's Hud). */
 export const dreiThreeCatalogue = {
   ConeGeometry: THREE.ConeGeometry,
   InstancedBufferAttribute: THREE.InstancedBufferAttribute,
+  OrthographicCamera: THREE.OrthographicCamera,
   ShaderMaterial: THREE.ShaderMaterial,
 };
