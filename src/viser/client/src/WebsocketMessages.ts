@@ -1400,6 +1400,17 @@ export interface EnableLightsMessage {
   enabled: boolean;
   cast_shadow: boolean;
 }
+/** Configure the view helper: an axes gizmo in a corner of the viewport
+ * that shows the world axes and turns the camera to an axis-aligned view
+ * when one of them is clicked.
+ *
+ * (automatically generated)
+ */
+export interface ViewHelperMessage {
+  type: "ViewHelperMessage";
+  enabled: boolean;
+  placement: "top-left" | "top-right" | "bottom-left" | "bottom-right";
+}
 /** Server -> client message to set a skinned mesh bone's orientation.
  *
  * As with all other messages, transforms take the `T_parent_local` convention.
@@ -2225,6 +2236,7 @@ export type Message =
   | FogMessage
   | EnvironmentMapMessage
   | EnableLightsMessage
+  | ViewHelperMessage
   | SetBoneOrientationMessage
   | SetBonePositionMessage
   | SetCameraPositionMessage
