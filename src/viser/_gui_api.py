@@ -39,7 +39,7 @@ from viser import theme
 from viser._backwards_compat_shims import deprecated_positional_shim
 
 from . import _messages, uplot
-from ._assignable_props_api import cast_vector, state_lock
+from ._assignable_props_api import cast_vector
 from ._gui_handles import (
     CONTROL_PANEL_ID,
     CommandEvent,
@@ -388,7 +388,7 @@ class GuiApi:
         handle_state = handle._impl
 
         # No awaits or user code while this is held.
-        with state_lock(handle_state):
+        with handle_state.lock:
             has_changed = False
             updates_cast = {}
             for prop_name, prop_value in message.updates.items():

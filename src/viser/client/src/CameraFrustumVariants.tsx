@@ -1,7 +1,6 @@
 import { Line } from "./Line";
 import React from "react";
 import { useIsHovered } from "./HoverContext";
-import { useMarkTransformsDirty } from "./scene/sceneNodeHooks";
 import * as THREE from "three";
 import { CameraFrustumMessage } from "./WebsocketMessages";
 import { rgbToInt } from "./mesh/meshMaterialUtils";
@@ -40,7 +39,6 @@ export const CameraFrustumComponent = React.forwardRef<
   z *= scaleTuple[2];
 
   const isHovered = useIsHovered();
-  useMarkTransformsDirty([imageTexture]);
 
   // Memoized on geometry inputs only; <Line> rebuilds its geometry whenever
   // the `points` identity changes.

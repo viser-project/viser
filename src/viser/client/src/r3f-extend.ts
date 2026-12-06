@@ -21,7 +21,6 @@ import {
   LineGeometry,
   LineSegmentsGeometry,
 } from "three-stdlib";
-import { SceneNodeGroup } from "./scene/SceneNodeGroup";
 import { dreiThreeCatalogue, viserThreeCatalogue } from "./threeCatalogue";
 
 extend({
@@ -42,6 +41,5 @@ declare module "@react-three/fiber" {
     lineSegments2: ThreeElement<typeof LineSegments2>;
     lineGeometry: ThreeElement<typeof LineGeometry>;
     lineSegmentsGeometry: ThreeElement<typeof LineSegmentsGeometry>;
-    sceneNodeGroup: ThreeElement<typeof SceneNodeGroup>;
   }
 }

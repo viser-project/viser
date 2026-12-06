@@ -3,6 +3,7 @@ from __future__ import annotations
 import copy
 import dataclasses
 import inspect
+import threading
 import warnings
 from collections.abc import Coroutine
 from typing import (
@@ -34,7 +35,6 @@ from ._assignable_props_api import (
     ensure_not_removed,
     forget_readable_copy,
     get_readable_copy,
-    state_lock,
 )
 from .infra._infra import (
     WebsockClientConnection,
@@ -203,6 +203,9 @@ class _SceneNodeHandleState:
     click_cb: list[_ClickCallbackEntry] = dataclasses.field(default_factory=list)
     drag_cb: list[_DragCallbackEntry] = dataclasses.field(default_factory=list)
     removed: bool = False
+    lock: threading.RLock = dataclasses.field(
+        default_factory=threading.RLock, repr=False, compare=False
+    )
     # Last bindings tuple published to the client. Used to dedup
     # redundant ``SetSceneNodeClickBindingsMessage`` emits — without
     # this, a no-op ``remove_click_callback("foo")`` for an
@@ -282,7 +285,7 @@ class SceneNodeHandle(AssignablePropsBase[_SceneNodeHandleState]):
                 #    so a later old_handle.remove() would otherwise find the
                 #    REPLACEMENT in the registry and delete it (marking the new
                 #    handle removed) out from under the caller.
-                with state_lock(old_handle._impl):
+                with old_handle._impl.lock:
                     old_handle._impl.removed = True
                 old_handle._on_remove()
                 # 2. The old node's per-axis updates must not replay onto the new
@@ -374,7 +377,7 @@ class SceneNodeHandle(AssignablePropsBase[_SceneNodeHandleState]):
         # object's rotation without normalizing).
         impl = self._impl
         value = cast_vector(wxyz, 4)
-        with state_lock(impl):
+        with impl.lock:
             ensure_not_removed(self, "wxyz")
             if value != impl.wxyz:
                 impl.wxyz = value
@@ -394,7 +397,7 @@ class SceneNodeHandle(AssignablePropsBase[_SceneNodeHandleState]):
     def position(self, position: tuple[float, float, float] | np.ndarray) -> None:
         impl = self._impl
         value = cast_vector(position, 3)
-        with state_lock(impl):
+        with impl.lock:
             ensure_not_removed(self, "position")
             if value != impl.position:
                 impl.position = value
@@ -410,7 +413,7 @@ class SceneNodeHandle(AssignablePropsBase[_SceneNodeHandleState]):
     @visible.setter
     def visible(self, visible: bool) -> None:
         impl = self._impl
-        with state_lock(impl):
+        with impl.lock:
             ensure_not_removed(self, "visible")
             if visible == impl.visible:
                 return
@@ -501,7 +504,7 @@ class SceneNodeHandle(AssignablePropsBase[_SceneNodeHandleState]):
             api._children_from_node_name.pop(node_name, None)
             if handle is None:
                 continue
-            with state_lock(handle._impl):
+            with handle._impl.lock:
                 handle._impl.removed = True
             handle._on_remove()
 
@@ -1152,7 +1155,7 @@ class PointCloudHandle(
         # and `points` can be assigned in either order.
         if name != "precision":
             return
-        with state_lock(self._impl):
+        with self._impl.lock:
             dtype = {"float16": np.float16, "float32": np.float32}[
                 self._impl.props.precision
             ]
@@ -1251,7 +1254,7 @@ class GaussianSplatHandle(
             buffer = self._make_update_buffer(current, num_gaussians)
             pack(buffer)
             buffer.flags.writeable = False
-            with state_lock(self._impl):
+            with self._impl.lock:
                 if self._impl.props.buffer is current:
                     self._impl.props.buffer = buffer
                     forget_readable_copy(self, "buffer")
@@ -1468,7 +1471,7 @@ class MeshSkinnedBoneHandle:
         self._ensure_mesh_not_removed()
         impl = self._impl
         value = cast_vector(wxyz, 4)
-        with state_lock(impl):
+        with impl.mesh_impl.lock:
             if value != impl.wxyz:
                 impl.wxyz = value
                 impl.mesh_impl.api._queue_scene_message(
@@ -1490,7 +1493,7 @@ class MeshSkinnedBoneHandle:
         self._ensure_mesh_not_removed()
         impl = self._impl
         value = cast_vector(position, 3)
-        with state_lock(impl):
+        with impl.mesh_impl.lock:
             if value != impl.position:
                 impl.position = value
                 impl.mesh_impl.api._queue_scene_message(

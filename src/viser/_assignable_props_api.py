@@ -2,7 +2,6 @@ from __future__ import annotations
 
 import abc
 import functools
-import os
 import threading
 from typing import (
     Any,
@@ -26,33 +25,14 @@ from .infra._messages import get_type_hints_cached
 class HasProps(Protocol):
     props: Any  # One of the `*Props` objects in _messages.py.
     removed: bool  # Lifecycle flag; see AssignablePropsBase guard below.
+    lock: threading.RLock
+    """Held while storing state and queueing the matching update. If these interleave
+    between threads, the last update that clients see can differ from what's stored.
+    Later assignments of the stored value are then dropped as redundant, so clients
+    never catch up. User code should never be called with this held."""
 
 
 TImpl = TypeVar("TImpl", bound=HasProps)
-
-
-_STATE_LOCKS = [threading.RLock() for _ in range(64)]
-
-
-def _reset_state_locks() -> None:
-    """Locks may be held by threads that don't exist in forked processes."""
-    _STATE_LOCKS[:] = [threading.RLock() for _ in _STATE_LOCKS]
-
-
-if hasattr(os, "register_at_fork"):
-    os.register_at_fork(after_in_child=_reset_state_locks)
-
-
-def state_lock(impl: Any) -> threading.RLock:
-    """Lock for storing a handle's state and queueing the matching update. If
-    these interleave between threads, the last update that clients see can
-    differ from what's stored. Later assignments of the stored value are then
-    dropped as redundant, so clients never catch up.
-
-    Locks are shared between handles, to avoid costing memory for each. So code
-    that holds one should never acquire another state lock, or call user code."""
-    # The lowest bits of ids are always zero, because of alignment.
-    return _STATE_LOCKS[(id(impl) >> 4) % len(_STATE_LOCKS)]
 
 
 def colors_to_uint8(colors: np.ndarray) -> npt.NDArray[np.uint8]:
@@ -298,7 +278,7 @@ def props_setattr(self, name: str, value: Any) -> None:
             except (TypeError, ValueError):
                 pass
 
-        with state_lock(self._impl):
+        with self._impl.lock:
             ensure_not_removed(self, name)
             if isinstance(value, np.ndarray):
                 forget_readable_copy(self, name)

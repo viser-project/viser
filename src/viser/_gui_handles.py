@@ -6,6 +6,7 @@ import dataclasses
 import json
 import math
 import re
+import threading
 import time
 import uuid
 import warnings
@@ -31,7 +32,6 @@ from typing_extensions import Protocol, Self, TypeAlias, override
 from ._assignable_props_api import (
     AssignablePropsBase,
     ensure_not_removed,
-    state_lock,
 )
 from ._icons import svg_from_icon
 from ._icons_enum import IconName
@@ -151,6 +151,9 @@ class _GuiHandleState(Generic[T]):
     """Callback for synchronizing inputs across clients."""
 
     removed: bool = False
+    lock: threading.RLock = dataclasses.field(
+        default_factory=threading.RLock, repr=False, compare=False
+    )
 
 
 @dataclasses.dataclass
@@ -198,7 +201,7 @@ class _GuiHandle(Generic[T], AssignablePropsBase[_GuiHandleState]):
                 stacklevel=2,
             )
             return
-        with state_lock(self._impl):
+        with self._impl.lock:
             self._impl.removed = True
 
         gui_api = self._impl.gui_api
@@ -269,7 +272,7 @@ class _GuiInputHandle(
         # Convert to internal type early so we can compare.
         value = type(self._impl.value)(value)  # type: ignore
 
-        with state_lock(self._impl):
+        with self._impl.lock:
             ensure_not_removed(self, "value")
 
             # Skip if value hasn't changed (but always process buttons).
@@ -748,7 +751,7 @@ class GuiDropdownHandle(
         options = tuple(options)
         if len(options) == 0:
             raise ValueError("Dropdown requires at least one option.")
-        with state_lock(self._impl):
+        with self._impl.lock:
             self._impl.props.options = options
             self._queue_update("options", options)
         if self.value not in options:
@@ -1787,6 +1790,9 @@ class _CommandHandleState:
         default_factory=list
     )
     removed: bool = False
+    lock: threading.RLock = dataclasses.field(
+        default_factory=threading.RLock, repr=False, compare=False
+    )
 
 
 class CommandHandle(AssignablePropsBase[_CommandHandleState], CommandProps):

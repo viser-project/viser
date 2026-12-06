@@ -5,8 +5,6 @@ from __future__ import annotations
 
 import asyncio
 import contextlib
-import os
-import subprocess
 import sys
 import threading
 from typing import Any
@@ -17,7 +15,7 @@ import pytest
 import viser
 from viser import _assignable_props_api
 from viser import _messages as vm
-from viser._assignable_props_api import array_snapshot, arrays_equal, state_lock
+from viser._assignable_props_api import array_snapshot, arrays_equal
 from viser.infra._async_message_buffer import AsyncMessageBuffer
 
 from .infra_utils import broadcast_messages
@@ -472,7 +470,7 @@ def test_updates_are_not_queued_after_removal(server: viser.ViserServer) -> None
 
 
 def test_assignments_in_callbacks_do_not_deadlock(server: viser.ViserServer) -> None:
-    """Locks are shared between handles, so callbacks can't run while one's held."""
+    """Callbacks shouldn't run while a lock is held."""
     handles = [server.gui.add_number(str(i), 0) for i in range(200)]
     for i, handle in enumerate(handles):
         other = handles[-1 - i]
@@ -502,7 +500,7 @@ def test_locks_are_not_held_for_slow_operations(
     called = []
 
     def check(name: str, result: Any) -> Any:
-        assert not state_lock(handle._impl)._is_owned()  # type: ignore
+        assert not handle._impl.lock._is_owned()  # type: ignore
         called.append(name)
         return result
 
@@ -526,29 +524,3 @@ def test_locks_are_not_held_for_slow_operations(
     handle.position = (Coordinate(), 0.0, 0.0)
     handle.wxyz = (Coordinate(), 0.0, 0.0, 0.0)
     assert called == ["arrays_equal", "array_snapshot", "float", "float"]
-
-
-@pytest.mark.skipif(not hasattr(os, "fork"), reason="Requires fork().")
-def test_global_locks_are_reset_after_fork() -> None:
-    """Locks may be held by a thread that doesn't exist in the child."""
-    code = """
-import os, threading
-from viser import _assignable_props_api
-held = threading.Event()
-def hold():
-    for lock in _assignable_props_api._STATE_LOCKS:
-        lock.acquire()
-    held.set()
-    threading.Event().wait()
-threading.Thread(target=hold, daemon=True).start()
-held.wait()
-pid = os.fork()
-if pid == 0:
-    ok = all(
-        lock.acquire(timeout=1.0)
-        for lock in _assignable_props_api._STATE_LOCKS
-    )
-    os._exit(0 if ok else 1)
-os._exit(os.WEXITSTATUS(os.waitpid(pid, 0)[1]))
-"""
-    subprocess.run([sys.executable, "-W", "ignore", "-c", code], check=True)

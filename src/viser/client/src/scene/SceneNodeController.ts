@@ -15,7 +15,6 @@ import { makeThrottledMessageSender } from "../WebsocketUtils";
 import { rayToViserCoords } from "../WorldTransformUtils";
 import { opencvXyFromPointerXy } from "../utils/pointerCoords";
 import { InstanceSource } from "./MeshBatch";
-import { SceneNodeGroup } from "./SceneNodeGroup";
 
 /** The parts of a scene node component's state that change between renders. */
 type SceneNodeRenderState = {
@@ -44,7 +43,7 @@ type SceneNodeHandlers = {
  * a lot less memory than a ref or a callback for everything in here would. */
 export class SceneNodeController {
   object: THREE.Object3D | null = null;
-  group: SceneNodeGroup | null = null;
+  group: THREE.Group | null = null;
   readonly hoverState = new HoverState();
   /** Values from the last committed render. */
   latest: SceneNodeRenderState | null = null;
@@ -82,7 +81,7 @@ export class SceneNodeController {
   }
 
   /** Ref for the group that contains the node's object and its descendants. */
-  setGroup = (group: SceneNodeGroup): (() => void) => {
+  setGroup = (group: THREE.Group): (() => void) => {
     const { sceneNodeGraph } = this.viewer;
     this.group = group;
     sceneNodeGraph.attachGroup(this.name, group);
@@ -114,13 +113,6 @@ export class SceneNodeController {
     const pose = this.viewer.mutable.current.nodePoseData[this.name];
     if (pose?.poseUpdateState === "updated")
       pose.poseUpdateState = "needsUpdate";
-    // Poses are the only thing that modifies a node's local transform, and
-    // they're applied below. Don't recompute it every frame.
-    if (object.matrixAutoUpdate) {
-      object.matrixAutoUpdate = false;
-      object.updateMatrix();
-    }
-    this.viewer.sceneNodeGraph.markTransformsDirty(this.name);
     this.viewer.sceneNodeUpdates.markDirty(this.name);
   }
 
@@ -239,7 +231,6 @@ export class SceneNodeController {
       // Update matrices if necessary. This is necessary for PivotControls.
       if (!object.matrixAutoUpdate) object.updateMatrix();
       if (!object.matrixWorldAutoUpdate) object.updateMatrixWorld();
-      viewer.sceneNodeGraph.markTransformsDirty(name);
     }
   }
 

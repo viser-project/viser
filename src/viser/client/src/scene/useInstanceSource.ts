@@ -3,7 +3,7 @@ import { ViewerContext } from "../ViewerContext";
 import { BatchEntry } from "./AutoInstancer";
 import { InstanceAppearance, InstanceSource, MeshBatch } from "./MeshBatch";
 import { HoverableContext } from "../HoverContext";
-import { useDrawable, useMarkTransformsDirty } from "./sceneNodeHooks";
+import { useDrawable } from "./sceneNodeHooks";
 
 /** How a scene node can be drawn as part of a batch. */
 export type InstancingSpec = {
@@ -68,9 +68,6 @@ export function useInstanceSource(
   );
   const drawIndividually = key === null || (entry !== null && !active);
   const raycastable = React.useContext(HoverableContext)?.raycastable ?? false;
-  const mode = drawIndividually ? "drawn" : raycastable ? "raycast" : null;
   useDrawable(drawIndividually);
-  // Components mount or unmount meshes when this changes.
-  useMarkTransformsDirty([mode]);
-  return mode;
+  return drawIndividually ? "drawn" : raycastable ? "raycast" : null;
 }

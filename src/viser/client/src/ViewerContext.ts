@@ -7,7 +7,7 @@ import { CameraControls } from "@react-three/drei";
 import * as THREE from "three";
 import React from "react";
 import { AutoInstancer } from "./scene/AutoInstancer";
-import { SceneNodeGraph } from "./scene/SceneNodeGroup";
+import { SceneNodeGraph } from "./scene/SceneNodeGraph";
 import { SceneNodeUpdates } from "./scene/SceneNodeUpdates";
 import { useSceneTreeState } from "./SceneTreeState";
 
@@ -144,7 +144,7 @@ export type ViewerContextContents = {
    * `useSceneTree` are tracked automatically; anything that modifies a node's
    * entry in `mutable.nodePoseData` needs to mark it dirty. */
   sceneNodeUpdates: SceneNodeUpdates;
-  /** Bookkeeping for skipping parts of the scene graph. */
+  /** Keeps track of which scene nodes have something to draw. */
   sceneNodeGraph: SceneNodeGraph;
   /** Draws large numbers of similar scene nodes. */
   autoInstancer: AutoInstancer;

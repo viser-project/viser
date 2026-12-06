@@ -235,9 +235,6 @@ function createObjectFactory(
   /** Set if everything that's drawn by this object is either part of a batch, or
    * declared with useDrawable(). See SceneNodeGraph. */
   tracksDrawables?: boolean;
-  /** Set if nothing in this object moves, except for when the message changes or
-   * when useMarkTransformsDirty() is used. See SceneNodeGraph. */
-  staticTransforms?: boolean;
   computeClickInstanceIndexFromInstanceId?: (
     instanceId: number | undefined,
   ) => number | null;
@@ -249,7 +246,6 @@ function createObjectFactory(
     case "FrameMessage": {
       return {
         tracksDrawables: true,
-        staticTransforms: true,
         makeObject: (ref, children) => (
           <CoordinateFrame
             ref={ref}
@@ -269,7 +265,6 @@ function createObjectFactory(
     // Add axes to visualize.
     case "BatchedAxesMessage": {
       return {
-        staticTransforms: true,
         makeObject: (ref, children) => (
           <InstancedAxes
             ref={ref}
@@ -356,7 +351,6 @@ function createObjectFactory(
     // Add a point cloud.
     case "PointCloudMessage": {
       return {
-        staticTransforms: true,
         makeObject: (ref, children) => (
           <PointCloud ref={ref} {...message}>
             {children}
@@ -377,7 +371,6 @@ function createObjectFactory(
     }
     case "MeshMessage": {
       return {
-        staticTransforms: true,
         makeObject: (ref, children) => (
           <BasicMesh ref={ref} {...message}>
             {children}
@@ -388,7 +381,6 @@ function createObjectFactory(
     case "BoxMessage": {
       return {
         tracksDrawables: true,
-        staticTransforms: true,
         makeObject: (ref, children) => (
           <BoxMesh ref={ref} {...message}>
             {children}
@@ -399,7 +391,6 @@ function createObjectFactory(
     case "IcosphereMessage": {
       return {
         tracksDrawables: true,
-        staticTransforms: true,
         makeObject: (ref, children) => (
           <IcosphereMesh ref={ref} {...message}>
             {children}
@@ -410,7 +401,6 @@ function createObjectFactory(
     case "CylinderMessage": {
       return {
         tracksDrawables: true,
-        staticTransforms: true,
         makeObject: (ref, children) => (
           <CylinderMesh ref={ref} {...message}>
             {children}
@@ -434,8 +424,6 @@ function createObjectFactory(
     // Add a camera frustum.
     case "CameraFrustumMessage": {
       return {
-        // The image is loaded asynchronously, but declares when it's added.
-        staticTransforms: true,
         makeObject: (ref, children) => (
           <CameraFrustumComponent ref={ref} {...message}>
             {children}
@@ -541,7 +529,6 @@ function createObjectFactory(
     case "LabelMessage": {
       return {
         tracksDrawables: true,
-        staticTransforms: true,
         makeObject: (ref, children) => (
           <ViserLabel ref={ref} {...message}>
             {children}
@@ -568,7 +555,6 @@ function createObjectFactory(
     // Add an image.
     case "ImageMessage": {
       return {
-        staticTransforms: true,
         makeObject: (ref, children) => (
           <ViserImage ref={ref} {...message}>
             {children}
@@ -598,7 +584,6 @@ function createObjectFactory(
     }
     case "LineSegmentsMessage": {
       return {
-        staticTransforms: true,
         makeObject: (ref, children) => (
           <LineSegments ref={ref} {...message}>
             {children}
@@ -617,7 +602,6 @@ function createObjectFactory(
     }
     case "CatmullRomSplineMessage": {
       return {
-        staticTransforms: true,
         makeObject: (ref, children) => {
           return (
             <group ref={ref}>
@@ -632,7 +616,6 @@ function createObjectFactory(
     }
     case "CubicBezierSplineMessage": {
       return {
-        staticTransforms: true,
         makeObject: (ref, children) => {
           return (
             <group ref={ref}>
@@ -855,7 +838,6 @@ export const SceneNodeThreeObject = React.memo(
       unmountWhenInvisible = false,
       computeClickInstanceIndexFromInstanceId,
       tracksDrawables = false,
-      staticTransforms = false,
     } = factory;
 
     React.useLayoutEffect(() => {
@@ -874,20 +856,9 @@ export const SceneNodeThreeObject = React.memo(
     });
     React.useLayoutEffect(() => controller.mount(), [controller]);
     React.useLayoutEffect(() => {
-      const { sceneNodeGraph } = viewer;
-      // Anything about the object may have changed.
-      sceneNodeGraph.markTransformsDirty(props.name);
-      const removeDrawable = tracksDrawables
-        ? null
-        : sceneNodeGraph.addDrawable(props.name);
-      const removeDynamic = staticTransforms
-        ? null
-        : sceneNodeGraph.addDynamic(props.name);
-      return () => {
-        removeDrawable?.();
-        removeDynamic?.();
-      };
-    }, [objNode]);
+      if (!tracksDrawables)
+        return viewer.sceneNodeGraph.addDrawable(props.name);
+    }, [viewer, props.name, tracksDrawables]);
     React.useEffect(() => controller.onObjectChanged(), [objNode]);
     React.useEffect(
       () => controller.onInteractivityChanged(interactive, draggable),
@@ -911,14 +882,14 @@ export const SceneNodeThreeObject = React.memo(
 
     if (unmount) return null;
     return (
-      <sceneNodeGroup
+      <group
         ref={controller.setGroup}
         {...(interactive ? controller.getHandlers() : undefined)}
       >
         <HoverableContext.Provider value={hoverContextValue}>
           {objNode}
         </HoverableContext.Provider>
-      </sceneNodeGroup>
+      </group>
     );
   },
 );

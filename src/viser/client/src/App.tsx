@@ -54,7 +54,7 @@ import { CommandPalette } from "./CommandPalette";
 import { useSceneTreeState } from "./SceneTreeState";
 import { AutoInstancer } from "./scene/AutoInstancer";
 import { RAYCAST_ONLY_LAYER } from "./scene/raycastOnly";
-import { SceneNodeGraph } from "./scene/SceneNodeGroup";
+import { SceneNodeGraph } from "./scene/SceneNodeGraph";
 import { SceneNodeUpdates } from "./scene/SceneNodeUpdates";
 import { useEnvironmentState } from "./EnvironmentState";
 import { useDevSettingsStore } from "./DevSettingsStore";
@@ -99,12 +99,6 @@ const getDefaultServerFromUrl = (): string => {
 function RendererSetup() {
   const raycaster = useThree((state) => state.raycaster);
 
-  // The scene's own transform never changes. When this is enabled, three.js
-  // recomputes it every frame, and then the world matrix of every object in it.
-  const scene = useThree((state) => state.scene);
-  React.useLayoutEffect(() => {
-    scene.matrixAutoUpdate = false;
-  }, [scene]);
   React.useLayoutEffect(() => {
     raycaster.layers.enable(RAYCAST_ONLY_LAYER);
   }, [raycaster]);
@@ -138,7 +132,7 @@ function AutoInstancedObjects() {
   React.useLayoutEffect(() => {
     // Runs after three.js updates world matrices, and before it decides what to
     // draw. This includes renders to images.
-    scene.onBeforeRender = () => autoInstancer.flush();
+    scene.onBeforeRender = (renderer) => autoInstancer.flush(renderer);
     return () => {
       scene.onBeforeRender = () => {};
     };

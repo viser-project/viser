@@ -9,7 +9,6 @@
  * Kept free of R3F imports so the test can load it in Node.
  */
 import * as THREE from "three";
-import { SceneNodeGroup } from "./scene/SceneNodeGroup";
 
 /** Rendered by viser's own components (<mesh />, <group />, ...). */
 export const viserThreeCatalogue = {
@@ -31,7 +30,6 @@ export const viserThreeCatalogue = {
   PointLight: THREE.PointLight,
   Points: THREE.Points,
   RectAreaLight: THREE.RectAreaLight,
-  SceneNodeGroup: SceneNodeGroup,
   ShadowMaterial: THREE.ShadowMaterial,
   SkinnedMesh: THREE.SkinnedMesh,
   SphereGeometry: THREE.SphereGeometry,

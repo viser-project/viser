@@ -86,14 +86,14 @@ export class BatchEntry {
     batch.dispose();
   }
 
-  flush(): void {
+  flush(renderer: THREE.WebGLRenderer): void {
     if (this.batch === null) return;
     if (this.disposable) {
       this.disposeBatch();
       return;
     }
     const { batch } = this;
-    batch.flush();
+    batch.flush(renderer);
     if (this.active && batch.isSparse) {
       this.numSparse = this.members.size;
       this.active = false;
@@ -136,7 +136,7 @@ export class AutoInstancer {
 
   /** Should be called before each render, after world matrices have been
    * updated. */
-  flush(): void {
-    this.entries.forEach((entry) => entry.flush());
+  flush(renderer: THREE.WebGLRenderer): void {
+    this.entries.forEach((entry) => entry.flush(renderer));
   }
 }

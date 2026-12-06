@@ -1,5 +1,5 @@
 import * as THREE from "three";
-import { CulledInstances } from "./CulledInstances";
+import { InstancedMesh2 } from "../vendor/instanced-mesh/index.js";
 
 /** How a source is drawn as part of a batch. */
 export type InstanceAppearance = {
@@ -15,6 +15,7 @@ export class InstanceSource extends THREE.Group {
   appearance: InstanceAppearance | null = null;
   /** Whether this source and all of its ancestors are visible. */
   displayed = false;
+  private readonly lastMatrixWorld = new THREE.Matrix4();
 
   setDisplayed(displayed: boolean): void {
     if (this.displayed === displayed) return;
@@ -23,9 +24,11 @@ export class InstanceSource extends THREE.Group {
   }
 
   updateMatrixWorld(force?: boolean): void {
-    const changed = this.matrixWorldNeedsUpdate || force;
     super.updateMatrixWorld(force);
-    if (changed) this.batch?.update(this);
+    if (this.batch === null || this.lastMatrixWorld.equals(this.matrixWorld))
+      return;
+    this.lastMatrixWorld.copy(this.matrixWorld);
+    this.batch.update(this);
   }
 }
 
@@ -53,7 +56,7 @@ export class MeshBatch {
   /** Set if sources are too far apart to be drawn precisely. */
   isSparse = false;
   private readonly members = new Set<InstanceSource>();
-  private instances: CulledInstances | null = null;
+  private mesh: InstancedMesh2 | null = null;
   private readonly radius: number;
   /** Set when sources need to be assigned to different indices. */
   private needsRebuild = false;
@@ -96,17 +99,16 @@ export class MeshBatch {
   }
 
   /** Called before each render, after world matrices have been updated. */
-  flush(): void {
-    if (this.needsRebuild || this.isFar) this.rebuild();
+  flush(renderer: THREE.WebGLRenderer): void {
+    if (this.needsRebuild || this.isFar) this.rebuild(renderer);
     if (this.isFar) {
       // Moves the origin.
-      this.rebuild();
+      this.rebuild(renderer);
       this.isSparse = this.isFar;
     }
-    this.instances?.beginRender();
   }
 
-  private rebuild(): void {
+  private rebuild(renderer: THREE.WebGLRenderer): void {
     this.needsRebuild = false;
     if (this.needsSort) {
       this.needsSort = false;
@@ -121,7 +123,7 @@ export class MeshBatch {
       if (source.displayed) displayed.push(source);
     });
 
-    if (this.instances === null || this.isFar) {
+    if (this.mesh === null || this.isFar) {
       this.isFar = false;
       const { position } = this.object;
       position.set(0, 0, 0);
@@ -134,28 +136,29 @@ export class MeshBatch {
       if (!Number.isFinite(position.length())) position.set(0, 0, 0);
     }
 
-    let { instances } = this;
-    if (instances === null || displayed.length > instances.capacity) {
-      let capacity = 16;
-      while (capacity < displayed.length) capacity *= 2;
-      this.object.clear();
-      instances?.dispose();
-      instances = new CulledInstances(this.geometry, this.material, capacity);
-      instances.castShadow = this.castShadow;
-      instances.receiveShadow = this.receiveShadow;
-      this.object.add(instances);
-      this.instances = instances;
+    if (this.mesh === null) {
+      // Geometries can't be shared between these.
+      const mesh = new InstancedMesh2(this.geometry.clone(), this.material, {
+        capacity: displayed.length,
+        renderer,
+      });
+      mesh.castShadow = this.castShadow;
+      mesh.receiveShadow = this.receiveShadow;
+      // Instances are culled individually. The bounds are only used for sorting.
+      mesh.frustumCulled = false;
+      mesh.boundingSphere = new THREE.Sphere();
+      this.object.add(mesh);
+      this.mesh = mesh;
     }
     this.object.updateMatrixWorld(true);
+    this.mesh.clearInstances();
+    this.mesh.addInstances(displayed.length);
     displayed.forEach((source) => this.write(source));
-    instances.count = displayed.length;
-    instances.markAllDirty();
   }
 
   /** Write a source's contents to the buffers. */
   private write(source: InstanceSource): void {
-    const { matrices, colors, spheres } = this.instances!;
-    const { batchIndex } = source;
+    const mesh = this.mesh!;
     const { color, scale } = source.appearance!;
     tempMatrix.copy(source.matrixWorld).scale(tempVector.fromArray(scale));
     const { elements } = tempMatrix;
@@ -166,11 +169,6 @@ export class MeshBatch {
     for (let i = 0; i < 11; i++)
       if (i % 4 !== 3) scaleSq += elements[i] * elements[i];
     const radius = Math.sqrt(scaleSq) * this.radius;
-    spheres.set(
-      // Margin for roundoff.
-      [elements[12], elements[13], elements[14], radius * 1.001],
-      batchIndex * 4,
-    );
 
     // This needs to be in double precision. Comparisons are false if there are
     // NaNs, which aren't worth moving for.
@@ -182,14 +180,14 @@ export class MeshBatch {
     if (radius > 0 && distance > radius * MAX_RELATIVE_DISTANCE)
       this.isFar = true;
 
-    tempMatrix.toArray(matrices, batchIndex * 16);
-    tempColor.setHex(color).toArray(colors, batchIndex * 3);
-    this.instances!.markDirty(batchIndex);
+    mesh.setMatrixAt(source.batchIndex, tempMatrix);
+    mesh.setColorAt(source.batchIndex, tempColor.setHex(color));
   }
 
   dispose(): void {
     this.object.clear();
-    this.instances?.dispose();
+    this.mesh?.geometry.dispose();
+    this.mesh?.dispose();
     this.material.dispose();
   }
 }

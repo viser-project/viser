@@ -12,13 +12,3 @@ export function useDrawable(active: boolean): void {
     return sceneNodeGraph.addDrawable(name);
   }, [active, name, sceneNodeGraph]);
 }
-
-/** Should be used by components that add objects to a scene node, after it has
- * been mounted. See SceneNodeGraph. */
-export function useMarkTransformsDirty(deps: React.DependencyList): void {
-  const { sceneNodeGraph } = React.useContext(ViewerContext)!;
-  const name = React.useContext(HoverableContext)?.nodeName;
-  React.useLayoutEffect(() => {
-    if (name !== undefined) sceneNodeGraph.markTransformsDirty(name);
-  }, [sceneNodeGraph, name, ...deps]);
-}
