@@ -1,7 +1,7 @@
 import { describe, expect, it, vi } from "vitest";
 import * as THREE from "three";
-import { InstancedMesh2 } from "../vendor/instanced-mesh/index.js";
 import { AutoInstancer } from "./AutoInstancer";
+import { CulledInstances } from "./CulledInstances";
 import { InstanceAppearance, InstanceSource, MeshBatch } from "./MeshBatch";
 
 function makeSource(x: number, appearance: InstanceAppearance): InstanceSource {
@@ -15,28 +15,31 @@ function makeSource(x: number, appearance: InstanceAppearance): InstanceSource {
   return source;
 }
 
-const renderer = {
-  getContext: () => ({
-    createBuffer: () => ({}),
-    deleteBuffer: () => undefined,
-    bindBuffer: () => undefined,
-    bufferData: () => undefined,
-  }),
-} as unknown as THREE.WebGLRenderer;
+/** Contains everything. */
+const everything = new THREE.Frustum();
+everything.planes.forEach((plane) => plane.set(new THREE.Vector3(), Infinity));
 
-function getMesh(batch: MeshBatch): InstancedMesh2 {
-  expect(batch.object.children.length).toBe(1);
-  return batch.object.children[0] as InstancedMesh2;
+/** What three.js would draw. */
+function getMesh(
+  batch: MeshBatch,
+  frustum = everything,
+): THREE.InstancedMesh | null {
+  const [instances, ...rest] = batch.object.children;
+  expect(rest).toEqual([]);
+  if (!(instances instanceof CulledInstances)) throw new Error();
+  expect(instances.intersectsFrustum(frustum)).toBe(false);
+  expect(instances.children.length).toBeLessThanOrEqual(1);
+  return (instances.children[0] as THREE.InstancedMesh | undefined) ?? null;
 }
 
 /** Positions that a mesh batch draws, sorted. */
 function drawnPositions(batch: MeshBatch): number[] {
-  batch.flush(renderer);
+  batch.flush();
   const matrix = new THREE.Matrix4();
   const out: number[] = [];
   const mesh = getMesh(batch);
-  for (let i = 0; i < mesh.instancesCount; i++) {
-    mesh.getMatrixAt(i, matrix);
+  for (let i = 0; i < (mesh?.count ?? 0); i++) {
+    mesh!.getMatrixAt(i, matrix);
     out.push(matrix.elements[12]);
   }
   return out.sort((a, b) => a - b);
@@ -94,7 +97,7 @@ describe("AutoInstancer", () => {
       makeSource(i, meshAppearance),
     );
     sources.forEach((source) => entry.add(source));
-    instancer.flush(renderer);
+    instancer.flush();
     expect(entry.isActive()).toBe(true);
 
     sources.forEach((source, i) => {
@@ -104,23 +107,22 @@ describe("AutoInstancer", () => {
     });
     const listener = vi.fn();
     entry.subscribe(listener);
-    instancer.flush(renderer);
+    instancer.flush();
     // Drawn by the batch until members had time to draw themselves.
     expect(entry.isActive()).toBe(false);
     expect(listener).toHaveBeenCalledTimes(1);
     expect(instancer.group.children.length).toBe(1);
     sources[0].setDisplayed(false);
     entry.remove(sources[1]);
-    instancer.flush(renderer);
+    instancer.flush();
     expect(instancer.group.children.length).toBe(1);
     vi.runAllTimers();
     vi.useRealTimers();
-    instancer.flush(renderer);
+    instancer.flush();
     expect(instancer.group.children.length).toBe(0);
     expect(sources[2].batch).toBe(null);
 
     entry.add(sources[1]);
-    instancer.flush(renderer);
     expect(entry.isActive()).toBe(false);
 
     // Tried again when there are a lot more.
@@ -186,8 +188,8 @@ describe("MeshBatch", () => {
     const batch = makeMeshBatch();
     const source = makeSource(0, meshAppearance);
     batch.add(source);
-    batch.flush(renderer);
-    const mesh = getMesh(batch);
+    batch.flush();
+    const mesh = getMesh(batch)!;
     const matrix = new THREE.Matrix4();
     const color = new THREE.Color();
     mesh.getMatrixAt(0, matrix);
@@ -202,55 +204,167 @@ describe("MeshBatch", () => {
       scale: [1, 1, 1],
     };
     batch.update(source);
-    batch.flush(renderer);
+    batch.flush();
     expect(getMesh(batch)).toBe(mesh);
     mesh.getColorAt(0, color);
     expect(color.getHex()).toBe(0x00ff00);
   });
 });
 
-describe("GPU resources", () => {
-  it("are freed", () => {
-    const batch = makeMeshBatch();
-    batch.add(makeSource(0, meshAppearance));
-    batch.flush(renderer);
-    const mesh = getMesh(batch);
-    const onDispose = vi.fn();
-    // @ts-ignore Not in the event map.
-    mesh.addEventListener("dispose", onDispose);
-    mesh.geometry.addEventListener("dispose", onDispose);
-    batch.dispose();
-    expect(onDispose).toHaveBeenCalledTimes(2);
+describe("culling", () => {
+  it("matches a reference, across cameras and changes", () => {
+    let seed = 1;
+    const random = () => {
+      seed = (seed * 16807) % 2147483647;
+      return seed / 2147483647;
+    };
+    const randomPosition = (out: THREE.Vector3) =>
+      out.set(random(), random(), random()).multiplyScalar(20).subScalar(10);
+    const geometry = new THREE.IcosahedronGeometry(1, 3);
+    const batch = new MeshBatch(
+      geometry,
+      new THREE.MeshBasicMaterial(),
+      true,
+      false,
+    );
+    const parent = new THREE.Group();
+    parent.scale.set(1, 0.5, 2);
+    parent.rotation.set(1, 2, 3);
+    parent.updateMatrix();
+    parent.updateMatrixWorld();
+    const sources = Array.from({ length: 200 }, (_, i) => {
+      const source = makeSource(i, meshAppearance);
+      parent.add(source);
+      randomPosition(source.position);
+      source.updateMatrix();
+      source.updateMatrixWorld();
+      batch.add(source);
+      return source;
+    });
+    const makeFrustum = () => {
+      const camera = new THREE.PerspectiveCamera(40);
+      randomPosition(camera.position);
+      camera.lookAt(0, 0, 0);
+      camera.updateMatrixWorld();
+      return new THREE.Frustum().setFromProjectionMatrix(
+        camera.projectionMatrix.clone().multiply(camera.matrixWorldInverse),
+      );
+    };
+    const frustums = [makeFrustum(), makeFrustum(), makeFrustum()];
+
+    // What's on the GPU, for each attribute.
+    const uploaded = new Map<
+      THREE.BufferAttribute,
+      { version: number; data: Float32Array }
+    >();
+    const upload = (attribute: THREE.BufferAttribute) => {
+      const { version } = attribute;
+      if (uploaded.get(attribute)?.version !== version)
+        uploaded.set(attribute, {
+          version,
+          data: (attribute.array as Float32Array).slice(),
+        });
+      return uploaded.get(attribute)!.data;
+    };
+
+    const reference = new THREE.Mesh(geometry);
+    const matrix = new THREE.Matrix4();
+    const color = new THREE.Color();
+    let numCulled = 0;
+    for (let step = 0; step < 200; step++) {
+      for (let i = 0; i < Math.floor(random() * 4); i++) {
+        const source = sources[Math.floor(random() * 200)];
+        const action = Math.floor(random() * 5);
+        if (action === 0) {
+          source.setDisplayed(!source.displayed);
+        } else if (action === 1) {
+          source.appearance = {
+            color: Math.floor(random() * 0xffffff),
+            scale: [random(), random(), random()],
+          };
+          batch.update(source);
+        } else {
+          randomPosition(source.position);
+          source.updateMatrix();
+          source.updateMatrixWorld();
+        }
+      }
+      if (step % 10 === 0) frustums[step % 3] = makeFrustum();
+      batch.flush();
+      frustums.forEach((frustum) => {
+        const mesh = getMesh(batch, frustum);
+        const matrices = mesh && upload(mesh.instanceMatrix);
+        const colors = mesh && upload(mesh.instanceColor!);
+        let slot = 0;
+        sources.forEach((source) => {
+          const { scale, color: hex } = source.appearance!;
+          reference.matrixWorld
+            .copy(source.matrixWorld)
+            .scale(new THREE.Vector3(...scale));
+          if (!source.displayed) return;
+          if (!frustum.intersectsObject(reference)) {
+            numCulled += 1;
+            return;
+          }
+          const errors = matrix
+            .fromArray(matrices!, slot * 16)
+            .elements.map((v, i) => v - reference.matrixWorld.elements[i]);
+          expect(Math.max(...errors.map(Math.abs))).toBeLessThan(1e-5);
+          expect(color.fromArray(colors!, slot * 3).getHex()).toBe(hex);
+          slot += 1;
+        });
+        expect(mesh?.count ?? 0).toBe(slot);
+      });
+    }
+    expect(numCulled / (200 * 3 * 200)).toBeGreaterThan(0.3);
   });
 
-  it("are only uploaded when there are changes", () => {
+  it("has separate buffers for each camera, and frees them", () => {
+    const batch = makeMeshBatch();
+    batch.add(makeSource(0, meshAppearance));
+    batch.flush();
+    const meshes = [0, 1, 2].map(() => getMesh(batch)!);
+    expect(new Set(meshes).size).toBe(3);
+    const onDispose = vi.fn();
+    meshes.forEach((mesh) => mesh.addEventListener("dispose", onDispose));
+    batch.flush();
+    expect(onDispose).toHaveBeenCalledTimes(0);
+    expect(getMesh(batch)).toBe(meshes[0]);
+    batch.flush();
+    expect(onDispose).toHaveBeenCalledTimes(2);
+    batch.dispose();
+    expect(onDispose).toHaveBeenCalledTimes(3);
+  });
+
+  it("only uploads changes", () => {
     const batch = makeMeshBatch();
     const source = makeSource(1, meshAppearance);
     batch.add(source);
-    batch.flush(renderer);
+    const getVersion = () => {
+      batch.flush();
+      return getMesh(batch)!.instanceMatrix.version;
+    };
+    getVersion();
     source.updateMatrixWorld(true);
-    const write = vi.spyOn(getMesh(batch), "setMatrixAt");
-    for (let i = 0; i < 3; i++) {
-      source.updateMatrixWorld(true);
-      batch.flush(renderer);
-    }
-    expect(write).toHaveBeenCalledTimes(0);
+    const version = getVersion();
+    source.updateMatrixWorld(true);
+    expect(getVersion()).toBe(version);
     source.position.x = 2;
     source.updateMatrix();
     source.updateMatrixWorld(true);
-    expect(write).toHaveBeenCalledTimes(1);
+    expect(getVersion()).toBe(version + 1);
   });
 });
 
 describe("draw order", () => {
-  it("is unaffected by hiding, showing, and removing", () => {
+  it("is unaffected by hiding, showing, removing, and adding", () => {
     const batch = makeMeshBatch();
     const sources = Array.from({ length: 20 }, (_, i) =>
       makeSource(i, meshAppearance),
     );
     sources.forEach((source) => batch.add(source));
     const order = () => {
-      batch.flush(renderer);
+      batch.flush();
       return sources
         .filter((s) => s.batchIndex !== -1)
         .sort((a, b) => a.batchIndex - b.batchIndex)
@@ -261,6 +375,8 @@ describe("draw order", () => {
     sources.slice(0, 10).forEach((s) => s.setDisplayed(true));
     batch.remove(sources[5]);
     expect(order()).toEqual(sources.map((_, i) => i).filter((i) => i !== 5));
+    batch.add(sources[5]);
+    expect(order()).toEqual(sources.map((_, i) => i));
   });
 });
 
@@ -272,7 +388,7 @@ describe("precision", () => {
         batch.add(
           makeSource(i * 1e3, { color: 0, scale: [scale, scale, scale] }),
         );
-      batch.flush(renderer);
+      batch.flush();
       expect(batch.isImprecise).toBe(scale === 1);
     }
   });
@@ -286,10 +402,10 @@ describe("precision", () => {
     batch.add(makeSource(0, meshAppearance));
     batch.add(makeSource(far, { color: 0, scale: [0, 0, 0] }));
     batch.add(makeSource(NaN, meshAppearance));
-    batch.flush(renderer);
+    batch.flush();
     expect(batch.isImprecise).toBe(false);
     hidden.setDisplayed(true);
-    batch.flush(renderer);
+    batch.flush();
     expect(batch.isImprecise).toBe(true);
   });
 });

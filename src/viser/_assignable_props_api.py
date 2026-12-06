@@ -195,8 +195,7 @@ class AssignablePropsBase(Generic[TImpl]):
 
 
 def ensure_not_removed(handle: Any, name: str) -> None:
-    """Raise an error if a handle has been removed. Should be called with the
-    state lock, which is also held when handles are marked as removed."""
+    """Raise an error if a handle has been removed."""
     if handle._impl.removed:
         raise RuntimeError(
             f"Cannot assign to {name!r} on a removed {type(handle).__name__}."

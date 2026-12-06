@@ -1,5 +1,5 @@
 import * as THREE from "three";
-import { InstancedMesh2 } from "../vendor/instanced-mesh/index.js";
+import { CulledInstances } from "./CulledInstances";
 
 /** How a source is drawn as part of a batch. */
 export type InstanceAppearance = {
@@ -32,17 +32,9 @@ export class InstanceSource extends THREE.Group {
   }
 }
 
-/** Distance of the furthest point from a geometry's origin. */
-function geometryRadius(geometry: THREE.BufferGeometry): number {
-  if (geometry.boundingSphere === null) geometry.computeBoundingSphere();
-  const { center, radius } = geometry.boundingSphere!;
-  return center.length() + radius;
-}
-
-/** Furthest that an instance can be from the origin, relative to its radius. Instances
- * are stored in single precision: this keeps errors below 0.1% of the size of an
- * object. */
-const MAX_RELATIVE_DISTANCE = 8192;
+/** Furthest that an instance can be from the origin, relative to its size. Instances
+ * are stored in single precision: this keeps errors below 0.1%. */
+const MAX_RELATIVE_DISTANCE = 16384;
 
 const tempMatrix = /* @__PURE__ */ new THREE.Matrix4();
 const tempVector = /* @__PURE__ */ new THREE.Vector3();
@@ -56,8 +48,7 @@ export class MeshBatch {
   /** Set if there's a source that's too far away to be drawn precisely. */
   isImprecise = false;
   private readonly members = new Set<InstanceSource>();
-  private mesh: InstancedMesh2 | null = null;
-  private readonly radius: number;
+  private instances: CulledInstances | null = null;
   /** Set when sources need to be assigned to different indices. */
   private needsRebuild = false;
   /** Set when members aren't in order of creation. */
@@ -70,7 +61,7 @@ export class MeshBatch {
     private readonly castShadow: boolean,
     private readonly receiveShadow: boolean,
   ) {
-    this.radius = geometryRadius(geometry);
+    if (geometry.boundingSphere === null) geometry.computeBoundingSphere();
   }
 
   add(source: InstanceSource): void {
@@ -97,8 +88,12 @@ export class MeshBatch {
   }
 
   /** Called before each render, after world matrices have been updated. */
-  flush(renderer: THREE.WebGLRenderer): void {
-    if (!this.needsRebuild) return;
+  flush(): void {
+    if (this.needsRebuild) this.rebuild();
+    this.instances?.beginRender();
+  }
+
+  private rebuild(): void {
     this.needsRebuild = false;
     if (this.needsSort) {
       this.needsSort = false;
@@ -113,23 +108,19 @@ export class MeshBatch {
       if (source.displayed) displayed.push(source);
     });
 
-    if (this.mesh === null) {
-      // Geometries can't be shared between these.
-      const mesh = new InstancedMesh2(this.geometry.clone(), this.material, {
-        capacity: displayed.length,
-        renderer,
-      });
-      mesh.castShadow = this.castShadow;
-      mesh.receiveShadow = this.receiveShadow;
-      // Instances are culled individually. The bounds are only used for sorting.
-      mesh.frustumCulled = false;
-      mesh.boundingSphere = new THREE.Sphere();
-      this.object.add(mesh);
-      mesh.updateMatrixWorld();
-      this.mesh = mesh;
+    let { instances } = this;
+    if (instances === null || displayed.length > instances.capacity) {
+      let capacity = 16;
+      while (capacity < displayed.length) capacity *= 2;
+      this.object.clear();
+      instances?.dispose();
+      instances = new CulledInstances(this.geometry, this.material, capacity);
+      instances.castShadow = this.castShadow;
+      instances.receiveShadow = this.receiveShadow;
+      this.object.add(instances);
+      this.instances = instances;
     }
-    this.mesh.clearInstances();
-    this.mesh.addInstances(displayed.length);
+    instances.count = displayed.length;
     displayed.forEach((source) => this.write(source));
   }
 
@@ -137,20 +128,24 @@ export class MeshBatch {
   private write(source: InstanceSource): void {
     const { color, scale } = source.appearance!;
     tempMatrix.copy(source.matrixWorld).scale(tempVector.fromArray(scale));
-    const radius = this.radius * tempMatrix.getMaxScaleOnAxis();
+    tempVector.setFromMatrixScale(tempMatrix);
+    const size =
+      this.geometry.boundingSphere!.radius *
+      Math.min(tempVector.x, tempVector.y, tempVector.z);
     const distance = tempVector.setFromMatrixPosition(tempMatrix).length();
     // False if there are NaNs, which can't be drawn either way.
-    if (radius > 0 && distance > radius * MAX_RELATIVE_DISTANCE)
+    if (size > 0 && distance > size * MAX_RELATIVE_DISTANCE)
       this.isImprecise = true;
-
-    this.mesh!.setMatrixAt(source.batchIndex, tempMatrix);
-    this.mesh!.setColorAt(source.batchIndex, tempColor.setHex(color));
+    this.instances!.setInstance(
+      source.batchIndex,
+      tempMatrix,
+      tempColor.setHex(color),
+    );
   }
 
   dispose(): void {
     this.object.clear();
-    this.mesh?.dispose();
-    this.mesh?.geometry.dispose();
+    this.instances?.dispose();
     this.material.dispose();
   }
 }

@@ -132,7 +132,7 @@ function AutoInstancedObjects() {
   React.useLayoutEffect(() => {
     // Runs after three.js updates world matrices, and before it decides what to
     // draw. This includes renders to images.
-    scene.onBeforeRender = (renderer) => autoInstancer.flush(renderer);
+    scene.onBeforeRender = () => autoInstancer.flush();
     return () => {
       scene.onBeforeRender = () => {};
     };

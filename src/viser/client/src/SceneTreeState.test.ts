@@ -661,3 +661,24 @@ describe("children in batches", () => {
     expect(store.get("/a/b/c")!.effectiveVisibility).toBe(false);
   });
 });
+
+describe("batching", () => {
+  it("doesn't notify parents if their children end up where they started", () => {
+    const { store, actions } = setup();
+    const listener = vi.fn();
+    store.subscribe("", listener);
+    actions.batch(() => {
+      actions.addSceneNode(makeFrameMessage("/a"));
+      actions.removeSceneNode("/a");
+    });
+    expect(listener).not.toHaveBeenCalled();
+  });
+
+  it("doesn't carry over children to the next batch", () => {
+    const { store, actions } = setup();
+    actions.addSceneNode(makeFrameMessage("/a"));
+    store.set({ "": { ...store.get("")!, children: [] } });
+    actions.addSceneNode(makeFrameMessage("/b"));
+    expect(store.get("")!.children).toEqual(["/b"]);
+  });
+});

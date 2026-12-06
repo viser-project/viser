@@ -168,6 +168,86 @@ def test_batched_matches_individual(
         assert (np.abs(a - b).max(axis=-1) > 16).mean() < 0.002, step
 
 
+def test_point_light_shadows(viser_server: viser.ViserServer, viser_page: Page) -> None:
+    """Point lights draw shadows in six directions, with different objects in view."""
+    client = get_client_handle(viser_server)
+    viser_page.evaluate("window.__viserTestpoints.devSettings.set({ fixedDpr: 1 })")
+    viser_server.scene.configure_default_lights(False)
+    viser_server.scene.configure_environment_map(None)
+    viser_server.scene.add_light_point(
+        "/light", position=(0.0, 0.0, 2.0), intensity=60.0, cast_shadow=True
+    )
+    viser_server.scene.add_box(
+        "/floor",
+        dimensions=(12.0, 12.0, 0.1),
+        position=(0.0, 0.0, -0.1),
+        color=(255, 255, 255),
+        cast_shadow=False,
+    )
+
+    def render(batched: bool) -> np.ndarray:
+        prefix = f"/batched_{batched}"
+        root = viser_server.scene.add_frame(prefix, show_axes=False)
+        for i in range(NUM_NODES):
+            viser_server.scene.add_box(
+                f"{prefix}/{i}",
+                dimensions=(0.2, 0.2, 0.5),
+                color=(255, 0, 0),
+                position=_position(i),
+                flat_shading=not batched and i % 2 == 0,
+            )
+        wait_for_scene_node(viser_page, f"{prefix}/{NUM_NODES - 1}")
+        out = _render(client)
+        assert (viser_page.evaluate(JS_NUM_BATCHES) > 0) == batched
+        root.remove()
+        return out
+
+    a, b = render(True), render(False)
+    # In the shadow of a box, but not covered by one.
+    shadows = (b.max(axis=-1) == b[..., 3]) & (b[..., :3].max(axis=-1) < 50)
+    assert shadows.mean() > 0.01
+    assert (np.abs(a - b).max(axis=-1) > 16).mean() < 0.005
+
+
+def test_context_loss(viser_server: viser.ViserServer, viser_page: Page) -> None:
+    """For example, after a GPU is reset or a laptop wakes up."""
+    client = get_client_handle(viser_server)
+    viser_page.evaluate("window.__viserTestpoints.devSettings.set({ fixedDpr: 1 })")
+    for i in range(NUM_NODES):
+        _add_box(viser_server, f"/boxes/{i}", i, 0)
+    wait_for_scene_node(viser_page, f"/boxes/{NUM_NODES - 1}")
+    before = _render(client)
+    assert viser_page.evaluate(JS_NUM_BATCHES) > 0
+    assert (before[..., 3] > 0).mean() > 0.01
+
+    viser_page.evaluate(
+        """async () => {
+          const { canvas } = window.__viserMutable;
+          const extension = canvas.getContext("webgl2").getExtension(
+            "WEBGL_lose_context"
+          );
+          for (const [event, action] of [
+            ["webglcontextlost", () => extension.loseContext()],
+            ["webglcontextrestored", () => extension.restoreContext()],
+          ]) {
+            const done = new Promise((resolve) =>
+              canvas.addEventListener(event, resolve, { once: true })
+            );
+            action();
+            await done;
+            await new Promise((resolve) => setTimeout(resolve, 500));
+          }
+        }"""
+    )
+    np.testing.assert_array_equal(_render(client), before)
+    # Batches that grow afterwards.
+    for i in range(NUM_NODES):
+        _add_box(viser_server, f"/more/{i}", i, 0)
+    wait_for_scene_node(viser_page, f"/more/{NUM_NODES - 1}")
+    viser_server.scene.remove_by_name("/boxes")
+    np.testing.assert_array_equal(_render(client), before)
+
+
 def test_visibility_does_not_change_draw_order(
     viser_server: viser.ViserServer, viser_page: Page
 ) -> None:
