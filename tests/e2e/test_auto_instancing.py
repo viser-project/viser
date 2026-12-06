@@ -521,6 +521,34 @@ def test_hover_ends_after_changes(
     _move_until_hovered(viser_page, 5, y, False)
 
 
+def test_batched_nodes_have_outlines(
+    viser_server: viser.ViserServer, viser_page: Page
+) -> None:
+    client = get_client_handle(viser_server)
+    client.camera.position = (0.0, 0.01, 10.0)
+    client.camera.look_at = (0.0, 0.0, 0.0)
+    box = viser_server.scene.add_box("/center", dimensions=(3.0, 3.0, 0.1))
+    box.on_click(lambda _: None)
+    for i in range(NUM_NODES):
+        viser_server.scene.add_box(f"/others/{i}", position=(50.0, 0.0, 0.0))
+    wait_for_scene_node(viser_page, f"/others/{NUM_NODES - 1}")
+    _render(client)
+    assert viser_page.evaluate(JS_NUM_BATCHES) > 0
+    num_outlines = """() => {
+      let count = 0;
+      window.__viserMutable.scene.traverseVisible((o) => {
+        if (o.isMesh && o.material.uniforms?.screenspace !== undefined) count++;
+      });
+      return count;
+    }"""
+    num_before = viser_page.evaluate(num_outlines)
+    x, y = canvas_center(viser_page)
+    _move_until_hovered(viser_page, x, y, True)
+    viser_page.wait_for_function(f"() => ({num_outlines})() === {num_before + 1}")
+    _move_until_hovered(viser_page, 5, y, False)
+    viser_page.wait_for_function(f"() => ({num_outlines})() === {num_before}")
+
+
 def test_point_clouds_bubble_clicks(
     viser_server: viser.ViserServer, viser_page: Page
 ) -> None:
