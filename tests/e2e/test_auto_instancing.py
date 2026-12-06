@@ -89,16 +89,14 @@ def _add_frame(server: viser.ViserServer, name: str, i: int, group: int) -> Any:
     )
 
 
-def _render(
-    client: viser.ClientHandle, origin: tuple[float, float, float] = (0.0, 0.0, 0.0)
-) -> np.ndarray:
+def _render(client: viser.ClientHandle) -> np.ndarray:
     # Explicit camera: looking down along -Z, with X to the right, and tilted.
     tilt = 0.5
     return client.get_render(
         height=200,
         width=300,
         wxyz=(np.cos((np.pi + tilt) / 2), np.sin((np.pi + tilt) / 2), 0.0, 0.0),
-        position=(origin[0], origin[1] - 3.5, origin[2] + 6.0),
+        position=(0.0, -3.5, 6.0),
         fov=1.0,
         transport_format="png",
     ).astype(np.int32)
@@ -170,31 +168,6 @@ def test_batched_matches_individual(
         assert (np.abs(a - b).max(axis=-1) > 16).mean() < 0.002, step
 
 
-@pytest.mark.parametrize("add", [_add_box, _add_frame])
-def test_batches_are_precise_far_from_origin(
-    viser_server: viser.ViserServer, viser_page: Page, add: AddFn
-) -> None:
-    """Like geographic coordinates, in meters. Single precision isn't enough."""
-    client = get_client_handle(viser_server)
-    viser_page.evaluate("window.__viserTestpoints.devSettings.set({ fixedDpr: 1 })")
-    origin = (500_000.0, 4_100_000.0, 100.0)
-
-    def render(batched: bool) -> np.ndarray:
-        prefix = f"/batched_{batched}"
-        root = viser_server.scene.add_frame(prefix, show_axes=False, position=origin)
-        for i in range(NUM_NODES):
-            add(viser_server, f"{prefix}/{i}", i, 0 if batched else i % 2)
-        wait_for_scene_node(viser_page, f"{prefix}/{NUM_NODES - 1}")
-        out = _render(client, origin)
-        assert (viser_page.evaluate(JS_NUM_BATCHES) > 0) == batched
-        root.remove()
-        return out
-
-    a, b = render(True), render(False)
-    assert (a[..., 3] > 0).mean() > 0.01
-    assert (np.abs(a - b).max(axis=-1) > 16).mean() < 0.002
-
-
 def test_visibility_does_not_change_draw_order(
     viser_server: viser.ViserServer, viser_page: Page
 ) -> None:
@@ -223,7 +196,7 @@ def test_visibility_does_not_change_draw_order(
         np.testing.assert_array_equal(_render(client), before)
 
 
-@pytest.mark.parametrize("kind", ["subdivisions", "scale", "opacity", "spread"])
+@pytest.mark.parametrize("kind", ["subdivisions", "scale", "opacity", "far"])
 def test_unsuitable_nodes_are_not_batched(
     viser_server: viser.ViserServer, viser_page: Page, kind: str
 ) -> None:
@@ -244,9 +217,9 @@ def test_unsuitable_nodes_are_not_batched(
                 handle.scale = 1e-13
             elif kind == "opacity":
                 handle.opacity = 0.5
-            elif kind == "spread":
-                # Too far apart for single precision.
-                handle.position = (x * 1e6, y, z)
+            elif kind == "far":
+                # Too far for single precision.
+                handle.position = (x + 1e6, y, z)
         wait_for_scene_node(viser_page, f"/{suitable}/{NUM_NODES - 1}")
         for _ in range(3):
             _render(client)

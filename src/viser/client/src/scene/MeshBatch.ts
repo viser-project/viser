@@ -39,9 +39,9 @@ function geometryRadius(geometry: THREE.BufferGeometry): number {
   return center.length() + radius;
 }
 
-/** Furthest that an instance can be from the origin of its batch, relative to its
- * radius. Instances are stored in single precision, relative to the origin: this
- * keeps errors below 0.1% of the size of an object. */
+/** Furthest that an instance can be from the origin, relative to its radius. Instances
+ * are stored in single precision: this keeps errors below 0.1% of the size of an
+ * object. */
 const MAX_RELATIVE_DISTANCE = 8192;
 
 const tempMatrix = /* @__PURE__ */ new THREE.Matrix4();
@@ -53,8 +53,8 @@ const tempColor = /* @__PURE__ */ new THREE.Color();
  * same place. */
 export class MeshBatch {
   readonly object = new THREE.Group();
-  /** Set if sources are too far apart to be drawn precisely. */
-  isSparse = false;
+  /** Set if there's a source that's too far away to be drawn precisely. */
+  isImprecise = false;
   private readonly members = new Set<InstanceSource>();
   private mesh: InstancedMesh2 | null = null;
   private readonly radius: number;
@@ -62,8 +62,6 @@ export class MeshBatch {
   private needsRebuild = false;
   /** Set when members aren't in order of creation. */
   private needsSort = false;
-  /** Set when there's a source that's too far from the origin. */
-  private isFar = false;
   private lastId = -1;
 
   constructor(
@@ -100,15 +98,7 @@ export class MeshBatch {
 
   /** Called before each render, after world matrices have been updated. */
   flush(renderer: THREE.WebGLRenderer): void {
-    if (this.needsRebuild || this.isFar) this.rebuild(renderer);
-    if (this.isFar) {
-      // Moves the origin.
-      this.rebuild(renderer);
-      this.isSparse = this.isFar;
-    }
-  }
-
-  private rebuild(renderer: THREE.WebGLRenderer): void {
+    if (!this.needsRebuild) return;
     this.needsRebuild = false;
     if (this.needsSort) {
       this.needsSort = false;
@@ -123,19 +113,6 @@ export class MeshBatch {
       if (source.displayed) displayed.push(source);
     });
 
-    if (this.mesh === null || this.isFar) {
-      this.isFar = false;
-      const { position } = this.object;
-      position.set(0, 0, 0);
-      displayed.forEach(({ matrixWorld }) =>
-        position.addScaledVector(
-          tempVector.setFromMatrixPosition(matrixWorld),
-          1 / displayed.length,
-        ),
-      );
-      if (!Number.isFinite(position.length())) position.set(0, 0, 0);
-    }
-
     if (this.mesh === null) {
       // Geometries can't be shared between these.
       const mesh = new InstancedMesh2(this.geometry.clone(), this.material, {
@@ -148,9 +125,9 @@ export class MeshBatch {
       mesh.frustumCulled = false;
       mesh.boundingSphere = new THREE.Sphere();
       this.object.add(mesh);
+      mesh.updateMatrixWorld();
       this.mesh = mesh;
     }
-    this.object.updateMatrixWorld(true);
     this.mesh.clearInstances();
     this.mesh.addInstances(displayed.length);
     displayed.forEach((source) => this.write(source));
@@ -158,36 +135,22 @@ export class MeshBatch {
 
   /** Write a source's contents to the buffers. */
   private write(source: InstanceSource): void {
-    const mesh = this.mesh!;
     const { color, scale } = source.appearance!;
     tempMatrix.copy(source.matrixWorld).scale(tempVector.fromArray(scale));
-    const { elements } = tempMatrix;
-
-    // Frobenius norm: an upper bound for the largest singular value, including
-    // when matrices have shear.
-    let scaleSq = 0;
-    for (let i = 0; i < 11; i++)
-      if (i % 4 !== 3) scaleSq += elements[i] * elements[i];
-    const radius = Math.sqrt(scaleSq) * this.radius;
-
-    // This needs to be in double precision. Comparisons are false if there are
-    // NaNs, which aren't worth moving for.
-    const { position } = this.object;
-    elements[12] -= position.x;
-    elements[13] -= position.y;
-    elements[14] -= position.z;
-    const distance = Math.hypot(elements[12], elements[13], elements[14]);
+    const radius = this.radius * tempMatrix.getMaxScaleOnAxis();
+    const distance = tempVector.setFromMatrixPosition(tempMatrix).length();
+    // False if there are NaNs, which can't be drawn either way.
     if (radius > 0 && distance > radius * MAX_RELATIVE_DISTANCE)
-      this.isFar = true;
+      this.isImprecise = true;
 
-    mesh.setMatrixAt(source.batchIndex, tempMatrix);
-    mesh.setColorAt(source.batchIndex, tempColor.setHex(color));
+    this.mesh!.setMatrixAt(source.batchIndex, tempMatrix);
+    this.mesh!.setColorAt(source.batchIndex, tempColor.setHex(color));
   }
 
   dispose(): void {
     this.object.clear();
-    this.mesh?.geometry.dispose();
     this.mesh?.dispose();
+    this.mesh?.geometry.dispose();
     this.material.dispose();
   }
 }

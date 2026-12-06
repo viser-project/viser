@@ -37,9 +37,9 @@ function drawnPositions(batch: MeshBatch): number[] {
   const mesh = getMesh(batch);
   for (let i = 0; i < mesh.instancesCount; i++) {
     mesh.getMatrixAt(i, matrix);
-    out.push(matrix.elements[12] + batch.object.position.x);
+    out.push(matrix.elements[12]);
   }
-  return out.sort((a, b) => a - b).map((x) => Math.round(x * 1e4) / 1e4);
+  return out.sort((a, b) => a - b);
 }
 
 const meshAppearance: InstanceAppearance = {
@@ -86,7 +86,7 @@ describe("AutoInstancer", () => {
     expect(instancer.getEntry("key", makeMeshBatch)).not.toBe(entry);
   });
 
-  it("stops batching sources that are too spread out", () => {
+  it("stops batching sources that are too far away", () => {
     vi.useFakeTimers();
     const instancer = new AutoInstancer();
     const entry = instancer.getEntry("key", makeMeshBatch);
@@ -265,41 +265,6 @@ describe("draw order", () => {
 });
 
 describe("precision", () => {
-  const FAR = 4_100_000.3;
-
-  /** Largest error of what's drawn. */
-  function maxError(batch: MeshBatch, sources: InstanceSource[]): number {
-    batch.flush(renderer);
-    batch.object.updateMatrixWorld();
-    const mesh = getMesh(batch);
-    expect(mesh.instancesCount).toBe(sources.length);
-    const matrix = new THREE.Matrix4();
-    return Math.max(
-      ...sources.map((source, i) => {
-        mesh.getMatrixAt(i, matrix);
-        matrix.premultiply(mesh.matrixWorld);
-        return Math.abs(matrix.elements[12] - source.matrixWorld.elements[12]);
-      }),
-    );
-  }
-  function move(source: InstanceSource, x: number) {
-    source.position.x = x;
-    source.updateMatrix();
-    source.updateMatrixWorld();
-  }
-
-  it("is preserved far from the origin, and when sources move together", () => {
-    const batch = makeMeshBatch();
-    const sources = Array.from({ length: 100 }, (_, i) =>
-      makeSource(FAR + i, meshAppearance),
-    );
-    sources.forEach((source) => batch.add(source));
-    expect(maxError(batch, sources)).toBeLessThan(1e-5);
-    sources.forEach((source, i) => move(source, i - FAR));
-    expect(maxError(batch, sources)).toBeLessThan(1e-5);
-    expect(batch.isSparse).toBe(false);
-  });
-
   it("is relative to the size of objects", () => {
     for (const scale of [1, 1000]) {
       const batch = makeMeshBatch();
@@ -308,24 +273,23 @@ describe("precision", () => {
           makeSource(i * 1e3, { color: 0, scale: [scale, scale, scale] }),
         );
       batch.flush(renderer);
-      expect(batch.isSparse).toBe(scale === 1);
+      expect(batch.isImprecise).toBe(scale === 1);
     }
   });
 
   it("ignores sources that aren't displayed or don't have a size", () => {
+    const far = 4_100_000.3;
     const batch = makeMeshBatch();
-    batch.flush(renderer);
-    const hidden = makeSource(FAR, meshAppearance);
+    const hidden = makeSource(far, meshAppearance);
     batch.add(hidden);
     hidden.setDisplayed(false);
-    batch.flush(renderer);
     batch.add(makeSource(0, meshAppearance));
-    batch.add(makeSource(FAR, { color: 0, scale: [0, 0, 0] }));
+    batch.add(makeSource(far, { color: 0, scale: [0, 0, 0] }));
     batch.add(makeSource(NaN, meshAppearance));
     batch.flush(renderer);
-    expect(batch.isSparse).toBe(false);
+    expect(batch.isImprecise).toBe(false);
     hidden.setDisplayed(true);
     batch.flush(renderer);
-    expect(batch.isSparse).toBe(true);
+    expect(batch.isImprecise).toBe(true);
   });
 });

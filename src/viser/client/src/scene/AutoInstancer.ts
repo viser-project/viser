@@ -24,8 +24,8 @@ export class BatchEntry {
   private active = false;
   /** Set when members were told to draw themselves, and have had time to. */
   private disposable = false;
-  /** Number of members when they turned out to be too far apart. */
-  private numSparse = 0;
+  /** Number of members when one of them couldn't be drawn precisely. */
+  private numImprecise = 0;
 
   constructor(
     private readonly instancer: AutoInstancer,
@@ -51,7 +51,9 @@ export class BatchEntry {
     this.members.add(source);
     if (this.active) {
       this.batch!.add(source);
-    } else if (this.members.size >= Math.max(ACTIVATE_AT, 2 * this.numSparse)) {
+    } else if (
+      this.members.size >= Math.max(ACTIVATE_AT, 2 * this.numImprecise)
+    ) {
       this.disposeBatch();
       const batch = this.makeBatch();
       this.batch = batch;
@@ -94,8 +96,8 @@ export class BatchEntry {
     }
     const { batch } = this;
     batch.flush(renderer);
-    if (this.active && batch.isSparse) {
-      this.numSparse = this.members.size;
+    if (this.active && batch.isImprecise) {
+      this.numImprecise = this.members.size;
       this.active = false;
       this.notify();
       // There may be more renders before React commits, which happens at the end
