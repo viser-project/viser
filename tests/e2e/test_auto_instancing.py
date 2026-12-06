@@ -276,7 +276,9 @@ def test_visibility_does_not_change_draw_order(
         np.testing.assert_array_equal(_render(client), before)
 
 
-@pytest.mark.parametrize("kind", ["subdivisions", "scale", "opacity", "far"])
+@pytest.mark.parametrize(
+    "kind", ["subdivisions", "scale", "opacity", "wireframe", "far"]
+)
 def test_unsuitable_nodes_are_not_batched(
     viser_server: viser.ViserServer, viser_page: Page, kind: str
 ) -> None:
@@ -297,6 +299,8 @@ def test_unsuitable_nodes_are_not_batched(
                 handle.scale = 1e-13
             elif kind == "opacity":
                 handle.opacity = 0.5
+            elif kind == "wireframe":
+                handle.wireframe = True
             elif kind == "far":
                 # Too far for single precision.
                 handle.position = (x + 1e6, y, z)

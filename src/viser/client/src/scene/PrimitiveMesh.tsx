@@ -44,9 +44,11 @@ export const PrimitiveMesh = React.forwardRef<
   // Not instanced:
   // - Transparent meshes, which need to be depth-sorted.
   // - Meshes with a separate shadow mesh.
+  // - Wireframes, whose coincident lines could be drawn in a different order.
   const eligible =
     (material.opacity === null || material.opacity >= 1.0) &&
     typeof receiveShadow !== "number" &&
+    !material.wireframe &&
     Math.min(sx, sy, sz) > MIN_INSTANCE_SCALE &&
     geometry.attributes.position.count <= MAX_INSTANCED_VERTICES;
   const appearance = React.useMemo<InstanceAppearance>(
@@ -61,7 +63,6 @@ export const PrimitiveMesh = React.forwardRef<
           material.material,
           material.flat_shading,
           material.side,
-          material.wireframe,
           castShadow,
           receiveShadow,
         ].join("|"),
