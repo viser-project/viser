@@ -3016,7 +3016,9 @@ class SceneApi:
             # cv2 expects BGR format, so we'll need to re-order on the client
             # side. This will compromise performance slightly if OpenCV is not
             # installed.
-            depth_bgr = intdepth
+            # The fourth byte is always zero. Sending it as alpha makes WebKit
+            # discard the depth channels when decoding transparent pixels.
+            depth_bgr = intdepth[:, :, :3]
             depth_bytes = cv2_imencode_with_fallback(
                 "png", depth_bgr, jpeg_quality=None, channel_ordering="bgr"
             )

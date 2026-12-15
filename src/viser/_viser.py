@@ -543,15 +543,49 @@ class CameraHandle:
         self._state.camera_cb.append(callback)
         return callback
 
+    @overload
     def get_render(
         self,
         height: int,
         width: int,
         transport_format: Literal["png", "jpeg"] = "jpeg",
         timeout: float | None = None,
-    ) -> np.ndarray:
-        """Request a render from a client, block until it's done and received, then
-        return it as a numpy array. This is an alias for :meth:`ClientHandle.get_render()`.
+        *,
+        include_depth: Literal[False] = False,
+    ) -> np.ndarray: ...
+
+    @overload
+    def get_render(
+        self,
+        height: int,
+        width: int,
+        transport_format: Literal["png", "jpeg"] = "jpeg",
+        timeout: float | None = None,
+        *,
+        include_depth: Literal[True],
+    ) -> tuple[np.ndarray, npt.NDArray[np.float32]]: ...
+
+    @overload
+    def get_render(
+        self,
+        height: int,
+        width: int,
+        transport_format: Literal["png", "jpeg"] = "jpeg",
+        timeout: float | None = None,
+        *,
+        include_depth: bool,
+    ) -> np.ndarray | tuple[np.ndarray, npt.NDArray[np.float32]]: ...
+
+    def get_render(
+        self,
+        height: int,
+        width: int,
+        transport_format: Literal["png", "jpeg"] = "jpeg",
+        timeout: float | None = None,
+        *,
+        include_depth: bool = False,
+    ) -> np.ndarray | tuple[np.ndarray, npt.NDArray[np.float32]]:
+        """Render the current camera view. Alias for :meth:`ClientHandle.get_render()`.
 
         Args:
             height: Height of rendered image. Should be <= the browser height.
@@ -564,9 +598,15 @@ class CameraHandle:
                 (default) waits indefinitely; a disconnect still raises promptly
                 either way. Set this to bound a client that stays connected but
                 never returns a frame.
+            include_depth: Return a pair of color and depth arrays. See
+                :meth:`ClientHandle.get_render()` for the depth convention.
         """
         return self._state.client.get_render(
-            height, width, transport_format=transport_format, timeout=timeout
+            height,
+            width,
+            transport_format=transport_format,
+            timeout=timeout,
+            include_depth=include_depth,
         )
 
 
@@ -908,6 +948,46 @@ class ClientHandle(DeprecatedAttributeShim if not TYPE_CHECKING else object):
         fov: float,
         transport_format: Literal["png", "jpeg"] = "jpeg",
         timeout: float | None = None,
+        include_depth: Literal[False] = False,
+    ) -> np.ndarray: ...
+
+    @overload
+    def get_render(
+        self,
+        height: int,
+        width: int,
+        *,
+        wxyz: tuple[float, float, float, float] | np.ndarray,
+        position: tuple[float, float, float] | np.ndarray,
+        fov: float,
+        transport_format: Literal["png", "jpeg"] = "jpeg",
+        timeout: float | None = None,
+        include_depth: Literal[True],
+    ) -> tuple[np.ndarray, npt.NDArray[np.float32]]: ...
+
+    @overload
+    def get_render(
+        self,
+        height: int,
+        width: int,
+        *,
+        wxyz: tuple[float, float, float, float] | np.ndarray,
+        position: tuple[float, float, float] | np.ndarray,
+        fov: float,
+        transport_format: Literal["png", "jpeg"] = "jpeg",
+        timeout: float | None = None,
+        include_depth: bool,
+    ) -> np.ndarray | tuple[np.ndarray, npt.NDArray[np.float32]]: ...
+
+    @overload
+    def get_render(
+        self,
+        height: int,
+        width: int,
+        *,
+        transport_format: Literal["png", "jpeg"] = "jpeg",
+        timeout: float | None = None,
+        include_depth: Literal[False] = False,
     ) -> np.ndarray: ...
 
     @overload
@@ -918,7 +998,19 @@ class ClientHandle(DeprecatedAttributeShim if not TYPE_CHECKING else object):
         *,
         transport_format: Literal["png", "jpeg"] = "jpeg",
         timeout: float | None = None,
-    ) -> np.ndarray: ...
+        include_depth: Literal[True],
+    ) -> tuple[np.ndarray, npt.NDArray[np.float32]]: ...
+
+    @overload
+    def get_render(
+        self,
+        height: int,
+        width: int,
+        *,
+        transport_format: Literal["png", "jpeg"] = "jpeg",
+        timeout: float | None = None,
+        include_depth: bool,
+    ) -> np.ndarray | tuple[np.ndarray, npt.NDArray[np.float32]]: ...
 
     def get_render(
         self,
@@ -930,20 +1022,20 @@ class ClientHandle(DeprecatedAttributeShim if not TYPE_CHECKING else object):
         fov: float | None = None,
         transport_format: Literal["png", "jpeg"] = "jpeg",
         timeout: float | None = None,
-    ) -> np.ndarray:
-        """Request a render from a client, block until it's done and received, then
-        return it as a numpy array. If wxyz, position, and fov are not provided, the
-        current camera state will be used.
+        include_depth: bool = False,
+    ) -> np.ndarray | tuple[np.ndarray, npt.NDArray[np.float32]]:
+        """Request a render from a client and block until it arrives. If wxyz,
+        position, and fov are not provided, the current camera state will be used.
 
         Args:
             height: Height of rendered image. Should be <= the browser height.
             width: Width of rendered image. Should be <= the browser width.
-            wxyz: Camera orientation as a quaternion. If not provided, the current camera
-                position will be used.
+            wxyz: Camera orientation as a quaternion. Defaults to the current
+                camera orientation.
             position: Camera position. If not provided, the current camera position will
                 be used.
-            fov: Vertical field of view of the camera, in radians. If not provided, the
-                current camera position will be used.
+            fov: Vertical field of view in radians. Defaults to the current
+                camera field of view.
             transport_format: Image transport format. JPEG (default) returns a lossy (H, W, 3) RGB
                 array with a small payload on any content. PNG returns a lossless (H, W, 4) RGBA array
                 with a transparent background, but can cause memory issues on the frontend if called
@@ -952,8 +1044,18 @@ class ClientHandle(DeprecatedAttributeShim if not TYPE_CHECKING else object):
                 (default) waits indefinitely; a disconnect still raises promptly
                 either way. Set this to bound a client that stays connected but
                 never returns a frame (raises ``TimeoutError``).
+            include_depth: Return ``(color, depth)`` from the same frame instead of
+                just the color array. Depth is an (H, W) float32 array of camera
+                Z coordinates in scene units (positive forward), with zero for
+                pixels where nothing wrote depth. It costs an extra render pass
+                and four bytes per pixel, independent of the color format.
+                The combined response must fit in one 50 MiB WebSocket message.
 
         Note:
+            Depth samples the center of each pixel. Color may be antialiased
+            at edges. Objects that do not write to the depth buffer, such as
+            Gaussian splats, can appear in color without contributing depth.
+
             Captures reflect all scene *state* updates (poses, colors, visibility,
             geometry props) made before the call. Content that the browser decodes
             or loads asynchronously -- large background/image textures, GLB assets,
@@ -964,10 +1066,8 @@ class ClientHandle(DeprecatedAttributeShim if not TYPE_CHECKING else object):
             moment to load.
         """
 
-        # Listen for a render reseponse message, which should contain the rendered
-        # image.
         render_ready_event = threading.Event()
-        payload: bytes | None = None
+        payload: bytes | tuple[bytes, bytes] | None = None
 
         connection = self._websock_connection
 
@@ -1041,6 +1141,7 @@ class ClientHandle(DeprecatedAttributeShim if not TYPE_CHECKING else object):
                 wxyz=cast_vector(wxyz if wxyz is not None else self.camera.wxyz, 4),
                 fov=fov if fov is not None else self.camera.fov,
                 render_uuid=render_uuid,
+                include_depth=include_depth,
             )
         )
         # Outgoing messages are windowed by default (up to ~1/60s of batching
@@ -1083,21 +1184,36 @@ class ClientHandle(DeprecatedAttributeShim if not TYPE_CHECKING else object):
                     f"Render request timed out after {timeout}s: the client "
                     "did not return a frame."
                 )
+        image_bytes, depth_bytes = (
+            payload if isinstance(payload, tuple) else (payload, None)
+        )
         # An empty payload is the client's failure sentinel (capture threw, or
         # toBlob() returned null).
-        if payload is None or len(payload) == 0:
+        if not image_bytes:
             raise RuntimeError(
                 "Render request failed: the client could not capture a frame."
             )
         try:
-            return iio.imread(
-                io.BytesIO(payload),
+            color = iio.imread(
+                io.BytesIO(image_bytes),
                 extension=f".{transport_format}",
             )
         except Exception as e:
             raise RuntimeError(
                 "Render request failed: the client could not capture a frame."
             ) from e
+        if not include_depth:
+            return color
+
+        if (
+            depth_bytes is None
+            or len(depth_bytes) != height * width * 4
+            or color.shape[:2] != (height, width)
+        ):
+            raise RuntimeError("Render request failed: missing or invalid depth image.")
+        # Match the writable color array, including for consumers like torch.
+        depth = np.frombuffer(depth_bytes, dtype="<f4").reshape(height, width)
+        return color, depth.astype(np.float32)
 
 
 class ViserServer(DeprecatedAttributeShim if not TYPE_CHECKING else object):

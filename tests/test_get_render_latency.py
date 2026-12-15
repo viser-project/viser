@@ -141,6 +141,7 @@ def test_concurrent_get_render_requests_both_survive_and_resolve() -> None:
                     **_camera_kwargs(),
                     transport_format="jpeg",
                     timeout=6.0,
+                    include_depth=height == 16,
                 )
                 with results_lock:
                     results[height] = out
@@ -175,14 +176,18 @@ def test_concurrent_get_render_requests_both_survive_and_resolve() -> None:
             )
 
             uuid_by_height = {r.height: r.render_uuid for r in requests}
+            assert {r.height: r.include_depth for r in requests} == {8: False, 16: True}
+            depth = np.arange(16 * 16, dtype="<f4").reshape(16, 16) / 4
             # Dispatch crossed responses (largest first) to a handler snapshot,
             # as the server's dispatch loop would: each caller must take only
             # the frame matching its own request uuid.
             handlers = list(conn._incoming_handlers[_messages.GetRenderResponseMessage])
             assert len(handlers) == 2
             for height in (16, 8):
+                image = _jpeg_payload(height, height)
                 message = _messages.GetRenderResponseMessage(
-                    _jpeg_payload(height, height), uuid_by_height[height]
+                    (image, depth.tobytes()) if height == 16 else image,
+                    uuid_by_height[height],
                 )
                 for cb in handlers:
                     cb(client.client_id, message)
@@ -192,6 +197,10 @@ def test_concurrent_get_render_requests_both_survive_and_resolve() -> None:
             assert all(not t.is_alive() for t in threads), "get_render hung"
             for height in (8, 16):
                 out = results[height]
+                if height == 16:
+                    assert isinstance(out, tuple)
+                    out, received_depth = out
+                    np.testing.assert_array_equal(received_depth, depth)
                 assert isinstance(out, np.ndarray), f"caller raised: {out!r}"
                 assert out.shape == (height, height, 3)
         finally:
@@ -408,6 +417,34 @@ def test_get_render_default_transport_is_jpeg() -> None:
     for fn in (ClientHandle.get_render, CameraHandle.get_render):
         default = inspect.signature(fn).parameters["transport_format"].default
         assert default == "jpeg", f"{fn.__qualname__} default is {default!r}"
+
+
+@pytest.mark.parametrize("payload", [None, b"short"])
+def test_get_render_rejects_missing_or_truncated_depth(payload: bytes | None) -> None:
+    """A color response alone cannot satisfy an RGB-D request."""
+    with _server() as server:
+        client, _, conn = _make_buffered_client(server, client_id=810_008)
+        try:
+
+            def respond(request: _messages.GetRenderRequestMessage) -> None:
+                image = _jpeg_payload(8, 8)
+                response = _messages.GetRenderResponseMessage(
+                    image if payload is None else (image, payload), request.render_uuid
+                )
+                for cb in list(
+                    conn._incoming_handlers[_messages.GetRenderResponseMessage]
+                ):
+                    cb(client.client_id, response)
+
+            with pytest.MonkeyPatch.context() as mp:
+                mp.setattr(conn, "queue_message", respond)
+                with pytest.raises(RuntimeError, match="depth"):
+                    client.get_render(
+                        8, 8, **_camera_kwargs(), include_depth=True, timeout=2
+                    )
+        finally:
+            server._connected_clients.pop(client.client_id, None)
+            server._websock_server._client_state_from_id.pop(client.client_id, None)
 
 
 def test_get_render_jpeg_quality_reaches_the_wire() -> None:

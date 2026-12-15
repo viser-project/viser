@@ -10,6 +10,7 @@ import { ViewerContext, variantKey } from "./ViewerContext";
 import {
   FileTransferPart,
   FileTransferStartDownload,
+  GetRenderResponseMessage,
   Message,
   SceneNodeMessage,
   GuiComponentMessage,
@@ -20,6 +21,7 @@ import { isTexture } from "./WebsocketUtils";
 import { useFrame, useThree } from "@react-three/fiber";
 import { Button, Progress } from "@mantine/core";
 import { IconCheck, IconDownload } from "@tabler/icons-react";
+import { DepthCapture } from "./DepthCapture";
 import { computeT_threeworld_world } from "./WorldTransformUtils";
 import { ownerOf, rootNodeTemplate, SceneNode } from "./SceneTreeState";
 import { applyGuiConfigUpdate } from "./ControlPanel/GuiState";
@@ -62,7 +64,7 @@ function loadBackgroundTexture(
   data: Uint8Array<ArrayBuffer>,
   format: string,
   uniform: THREE.IUniform,
-  onInstalled: () => void,
+  onInstalled: (texture: THREE.Texture) => void,
 ) {
   const seq = bumpBackgroundTextureSeq(uniform);
   const url = URL.createObjectURL(
@@ -80,7 +82,7 @@ function loadBackgroundTexture(
       swapBackgroundTexture(uniform, texture);
       // Decode is async and can outlast the settle window opened by the
       // message; the installed texture needs its own frame.
-      onInstalled();
+      onInstalled(texture);
     },
     undefined,
     () => URL.revokeObjectURL(url),
@@ -808,9 +810,15 @@ function useMessageHandler() {
           // If depth is available set the texture.
           loadBackgroundTexture(
             message.depth_data,
-            message.format,
+            "png",
             viewerMutable.backgroundMaterial!.uniforms.depthMap,
-            () => viewerMutable.requestRender(),
+            (texture) => {
+              // Interpolating across missing samples (Z = 0) creates
+              // phantom surfaces between the camera and the background.
+              texture.minFilter = texture.magFilter = THREE.NearestFilter;
+              texture.generateMipmaps = false;
+              viewerMutable.requestRender();
+            },
           );
         } else {
           // No depth in this message: free any existing depth texture so it
@@ -1065,6 +1073,14 @@ export function FrameSynchronizedMessageHandler() {
   const splatContext = React.useContext(GaussianSplatsContext)!;
   const gl = useThree((state) => state.gl);
 
+  const depthCapture = React.useRef<DepthCapture | null>(null);
+  React.useEffect(() => {
+    return () => {
+      depthCapture.current?.dispose();
+      depthCapture.current = null;
+    };
+  }, []);
+
   // Drain the message queue. Called from the render loop (below) and, via
   // viewerMutable.drainMessageQueue, from enqueueMessages() for the batches
   // that shouldn't wait for a frame.
@@ -1282,17 +1298,27 @@ export function FrameSynchronizedMessageHandler() {
       }
       if (viewerMutable.getRenderRequestState !== "capture") return;
 
-      const targetWidth = viewerMutable.getRenderRequest!.width;
-      const targetHeight = viewerMutable.getRenderRequest!.height;
-      const format = viewerMutable.getRenderRequest!.format;
-      const quality = viewerMutable.getRenderRequest!.quality;
-      // Captured now so the response can be correlated to its request even
-      // after the async toBlob below.
-      const renderUuid = viewerMutable.getRenderRequest!.render_uuid;
+      const {
+        width: targetWidth,
+        height: targetHeight,
+        format,
+        quality,
+        render_uuid: renderUuid,
+        include_depth: includeDepth,
+        position: cameraPosition,
+        wxyz: cameraWxyz,
+        fov: cameraFov,
+      } = viewerMutable.getRenderRequest!;
+
+      // The server caps incoming WebSocket messages at 50 MiB (infra/_infra.py).
+      // Leave room for the msgpack envelope. Reject an oversized pair rather
+      // than disconnecting the viewer and losing the rest of the session.
+      const maxPayloadBytes = 50 * 1024 * 1024 - 1024;
 
       // Snapshot renderer state up front so the `finally` below can always
       // restore it, even if rendering throws partway through.
       const originalSize = gl.getSize(new THREE.Vector2());
+      const originalPixelRatio = gl.getPixelRatio();
       const originalClearColor = gl.getClearColor(new THREE.Color());
       const originalClearAlpha = gl.getClearAlpha();
 
@@ -1305,7 +1331,9 @@ export function FrameSynchronizedMessageHandler() {
 
       // An empty payload is the failure sentinel: it lets the server's
       // pending get_render() resolve instead of blocking forever.
-      const sendRenderResponse = (payload: Uint8Array<ArrayBuffer>) =>
+      const sendRenderResponse = (
+        payload: GetRenderResponseMessage["payload"],
+      ) =>
         viewerMutable.sendMessage({
           type: "GetRenderResponseMessage",
           payload,
@@ -1316,6 +1344,16 @@ export function FrameSynchronizedMessageHandler() {
       // an exception (or a null toBlob) would wedge the render state machine
       // and block all further message handling, which is gated on "ready".
       try {
+        if (
+          includeDepth &&
+          (targetWidth <= 0 ||
+            targetHeight <= 0 ||
+            Math.max(targetWidth, targetHeight) >
+              gl.capabilities.maxTextureSize ||
+            targetWidth * targetHeight * 4 > maxPayloadBytes)
+        )
+          throw new Error("Invalid depth capture dimensions");
+
         // Defensively apply node poses still marked "needsUpdate": a pose
         // marked by a React effect that ran after this frame's SceneTree
         // applier pass (e.g. a node that just [re]mounted) would otherwise
@@ -1345,10 +1383,6 @@ export function FrameSynchronizedMessageHandler() {
           if (!obj.matrixAutoUpdate) obj.updateMatrix();
           if (!obj.matrixWorldAutoUpdate) obj.updateMatrixWorld();
         }
-
-        const cameraPosition = viewerMutable.getRenderRequest!.position;
-        const cameraWxyz = viewerMutable.getRenderRequest!.wxyz;
-        const cameraFov = viewerMutable.getRenderRequest!.fov;
 
         // Render the scene using the virtual camera.
         const T_threeworld_world = computeT_threeworld_world(viewer);
@@ -1393,7 +1427,9 @@ export function FrameSynchronizedMessageHandler() {
 
         // Configure for capture. JPEG is an RGB result rendered on an opaque
         // white background; PNG is RGBA with a transparent background.
-        gl.setSize(targetWidth, targetHeight);
+        // Match the depth target's pixel grid even on high-DPI displays.
+        if (includeDepth) gl.setDrawingBufferSize(targetWidth, targetHeight, 1);
+        else gl.setSize(targetWidth, targetHeight);
         gl.setClearColor(0xffffff);
         gl.setClearAlpha(format === "image/jpeg" ? 1.0 : 0.0);
 
@@ -1410,34 +1446,41 @@ export function FrameSynchronizedMessageHandler() {
         const ctx = bufferCanvas.getContext("2d")!;
         ctx.drawImage(canvas, 0, 0, targetWidth, targetHeight);
 
-        // The pixels are copied out of the renderer at this point, so
-        // message handling can resume NOW: the async encode below overlaps
-        // with whatever comes next, including the next capture.
+        const depth = includeDepth
+          ? (depthCapture.current ??= new DepthCapture()).capture(
+              gl,
+              viewerMutable.scene!,
+              camera,
+              targetWidth,
+              targetHeight,
+            )
+          : null;
+
+        // Both captures are queued. The browser can encode the image and
+        // read back depth in parallel while the next request is processed.
         viewerMutable.getRenderRequestState = "ready";
-        bufferCanvas.toBlob(
-          (blob) => {
-            void (async () => {
-              try {
-                // `toBlob` can hand back null (e.g. canvas too large / OOM);
-                // fall back to an empty payload so the server's pending
-                // request resolves instead of hanging forever.
-                sendRenderResponse(
-                  blob === null
-                    ? new Uint8Array(0)
-                    : new Uint8Array(await blob.arrayBuffer()),
-                );
-              } catch (e) {
-                console.error("Failed to read rendered image:", e);
-                sendRenderResponse(new Uint8Array(0));
-              }
-            })();
-            // The quality argument applies to JPEG only (PNG's encoder has
-            // no knobs in the web API); omitting it would silently encode
-            // at Chrome's 0.92 default -- larger and no faster.
-          },
-          format,
-          format === "image/jpeg" ? quality / 100.0 : undefined,
-        );
+        const color = new Promise<Blob | null>((resolve) => {
+          bufferCanvas.toBlob(
+            resolve,
+            format,
+            format === "image/jpeg" ? quality / 100.0 : undefined,
+          );
+        }).then((blob) => blob?.arrayBuffer());
+
+        void Promise.all([color, depth])
+          .then(([image, depth]) => {
+            if (!image) throw new Error("Canvas encoding failed");
+            if (depth && image.byteLength + depth.byteLength > maxPayloadBytes)
+              throw new Error(
+                "RGB-D frame exceeds the WebSocket message limit",
+              );
+            const pixels = new Uint8Array(image);
+            sendRenderResponse(depth ? [pixels, depth] : pixels);
+          })
+          .catch((e) => {
+            console.error("Failed to read rendered image:", e);
+            sendRenderResponse(new Uint8Array(0));
+          });
       } catch (e) {
         console.error("Render request failed:", e);
         // The response wasn't sent above, so send the failure sentinel now --
@@ -1447,7 +1490,13 @@ export function FrameSynchronizedMessageHandler() {
         viewerMutable.getRenderRequestState = "ready";
       } finally {
         // Restore the original renderer state.
-        gl.setSize(originalSize.x, originalSize.y);
+        if (includeDepth)
+          gl.setDrawingBufferSize(
+            originalSize.x,
+            originalSize.y,
+            originalPixelRatio,
+          );
+        else gl.setSize(originalSize.x, originalSize.y);
         gl.setClearColor(originalClearColor);
         gl.setClearAlpha(originalClearAlpha);
 

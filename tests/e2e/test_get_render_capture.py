@@ -13,7 +13,7 @@ pixels.
 from __future__ import annotations
 
 import time
-from typing import Generator
+from typing import Generator, Literal
 
 import numpy as np
 import pytest
@@ -26,6 +26,8 @@ from .utils import (
     center_mean,
     connect_client,
     find_free_port,
+    get_client_handle,
+    wait_for_connection,
     wait_for_server_ready,
 )
 
@@ -197,6 +199,110 @@ def test_get_render_transport_formats_agree(
     finally:
         page.close()  # type: ignore[attr-defined]
         context.close()  # type: ignore[attr-defined]
+
+
+@pytest.mark.parametrize("standard_depth", [False, True])
+def test_get_render_depth(
+    own_server: viser.ViserServer, browser: Browser, standard_depth: bool
+) -> None:
+    """Depth follows the requested camera, including orientation and occlusion."""
+    context = browser.new_context(device_scale_factor=2 if standard_depth else 1)
+    if standard_depth:
+        # Exercise Three's fallback on browsers without reversed depth.
+        context.add_init_script("""
+            const gl = WebGL2RenderingContext.prototype;
+            const getExtension = gl.getExtension;
+            gl.getExtension = function(name) {
+                return name === "EXT_clip_control" ? null : getExtension.call(this, name);
+            };
+        """)
+    try:
+        page = context.new_page()
+        wait_for_connection(page, own_server.get_port())
+        client = get_client_handle(own_server)
+
+        def capture(
+            h: int, w: int, fmt: Literal["png", "jpeg"] = "png"
+        ) -> tuple[np.ndarray, np.ndarray]:
+            return client.get_render(
+                height=h,
+                width=w,
+                wxyz=(1.0, 0.0, 0.0, 0.0),
+                position=(0.0, 0.0, 0.0),
+                fov=np.pi / 2,
+                transport_format=fmt,
+                include_depth=True,
+                timeout=30,
+            )
+
+        # An oversized response would close the socket. The next request
+        # should still work after the client declines it.
+        with pytest.raises(RuntimeError, match="capture"):
+            capture(4096, 4096)
+
+        # Keep poses and captures on one connection. Unlit faces avoid a
+        # dependency on asynchronous environment map loading.
+        client.scene.add_box(
+            "/back",
+            color=(255, 0, 0),
+            dimensions=(4, 3, 0.2),
+            position=(0, 0, 3.3),
+            material="unlit",
+        )
+        box = client.scene.add_box(
+            "/front", color=(0, 0, 255), dimensions=(0.6, 0.6, 0.2), material="unlit"
+        )
+        for side, h, w, fmt in [(1, 121, 161, "png"), (-1, 81, 125, "jpeg")]:
+            box.position = (side * 0.45, -0.45, 1.6)
+            color, depth = capture(h, w, fmt)
+            assert color.shape == (h, w, 4 if fmt == "png" else 3)
+            assert depth.shape == (h, w) and depth.dtype == np.float32
+            assert depth[0, 0] == 0.0
+            # Camera +Y points down. Each face has constant Z even off axis.
+            dy = round(0.45 / 1.5 * h / 2)
+            row, col = h // 2 - dy, w // 2 + side * dy
+            assert color[row, col, :3].argmax() == 2
+            assert color[-1 - row, col, :3].argmax() == 0
+            np.testing.assert_allclose(
+                depth[row - 3 : row + 4, col - 3 : col + 4], 1.5, atol=2e-4
+            )
+            np.testing.assert_allclose(depth[-1 - row, col], 3.2, atol=2e-4)
+
+        # Point sprites should cover the same pixels in the image and depth
+        # target, regardless of the interactive viewport's size or pixel ratio.
+        point = client.scene.add_point_cloud(
+            "/point",
+            points=np.array([[0.0, 0.0, 1.0]]),
+            colors=(0, 255, 0),
+            point_size=0.1,
+            point_shading="flat",
+        )
+        color, depth = capture(100, 150)
+        assert np.count_nonzero(color[50, :, 1] > 128) == 10
+        assert np.count_nonzero(np.isclose(depth[50], 1.0)) == 10
+        point.remove()
+
+        # A depth-composited background must use the render camera's projection,
+        # even if the interactive camera has a different pose and near plane.
+        client.camera.near = 0.15
+        background = np.full((81, 125), 2.5, np.float32)
+        background[:4, 1::2] = 0.0
+        client.scene.set_background_image(
+            np.full((81, 125, 3), (0, 255, 0), np.uint8), depth=background
+        )
+        page.wait_for_function("""() => {
+            const u = window.__viserMutable.backgroundMaterial.uniforms;
+            return u.depthMap.value?.isTexture && u.colorMap.value?.isTexture;
+        }""")
+        color, depth = capture(81, 125)
+        # Filtering depth across a hole would invent a near-plane surface.
+        np.testing.assert_allclose(depth[:4], background[:4], atol=2e-4)
+        # Background in front of the far box and behind the near one.
+        assert color[40, 62, :3].argmax() == 1
+        np.testing.assert_allclose(depth[40, 62], 2.5, atol=2e-4)
+        np.testing.assert_allclose(depth[28, 50], 1.5, atol=2e-4)
+    finally:
+        context.close()
 
 
 def test_get_render_does_not_leak_capture_state_into_splat_view(
