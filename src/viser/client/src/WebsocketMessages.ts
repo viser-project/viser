@@ -1910,6 +1910,7 @@ export interface GetRenderRequestMessage {
   position: [number, number, number];
   fov: number;
   render_uuid: string;
+  include_depth: boolean;
 }
 /** Message from client->server carrying a render.
  *
@@ -1917,7 +1918,9 @@ export interface GetRenderRequestMessage {
  */
 export interface GetRenderResponseMessage {
   type: "GetRenderResponseMessage";
-  payload: Uint8Array<ArrayBuffer>;
+  payload:
+    | Uint8Array<ArrayBuffer>
+    | [Uint8Array<ArrayBuffer>, Uint8Array<ArrayBuffer>];
   render_uuid: string;
 }
 /** Signal that a file is about to be sent.

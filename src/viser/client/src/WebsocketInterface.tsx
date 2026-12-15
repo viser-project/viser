@@ -97,9 +97,13 @@ export function WebsocketMessageProducer() {
             // worker instead of structured-cloning it. The payload is
             // freshly allocated per capture, so detaching it here is safe,
             // and the clone of a large frame measurably delays the send.
-            worker.postMessage({ type: "send", message } as WsWorkerIncoming, [
-              message.payload.buffer,
-            ]);
+            const { payload } = message;
+            worker.postMessage(
+              { type: "send", message } as WsWorkerIncoming,
+              Array.isArray(payload)
+                ? [payload[0].buffer, payload[1].buffer]
+                : [payload.buffer],
+            );
           } else {
             postToWorker({ type: "send", message });
           }

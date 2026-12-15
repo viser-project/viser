@@ -1160,19 +1160,18 @@ function BackgroundImage() {
     varying vec2 vUv;
     void main() {
       vUv = uv;
-      gl_Position = projectionMatrix * modelViewMatrix * vec4(position, 1.0);
+      // Fill the viewport of whichever camera is rendering, including get_render().
+      gl_Position = vec4(position.xy, 0.0, 1.0);
     }
     `,
       frag: `
-    #include <packing>
     precision highp float;
     precision highp int;
 
     varying vec2 vUv;
     uniform sampler2D colorMap;
     uniform sampler2D depthMap;
-    uniform float cameraNear;
-    uniform float cameraFar;
+    uniform mat4 projectionMatrix;
     uniform bool enabled;
     uniform bool hasDepth;
 
@@ -1190,22 +1189,15 @@ function BackgroundImage() {
       vec4 color = texture(colorMap, vUv);
       gl_FragColor = vec4(color.rgb, 1.0);
 
-      float bufDepth;
-      if(hasDepth){
-        float depth = readDepth(depthMap, vUv);
-        bufDepth = viewZToPerspectiveDepth(-depth, cameraNear, cameraFar);
-        #ifdef USE_REVERSED_DEPTH_BUFFER
-          bufDepth = 1.0 - bufDepth;
-        #endif
-      } else {
-        // Far plane: 1.0 for standard depth, 0.0 for reversed depth.
-        #ifdef USE_REVERSED_DEPTH_BUFFER
-          bufDepth = 0.0;
-        #else
-          bufDepth = 1.0;
-        #endif
-      }
-      gl_FragDepth = bufDepth;
+      // Project camera Z with the active camera's clipping planes. The
+      // interactive camera and a capture camera can have different ranges.
+      float depth = hasDepth ? readDepth(depthMap, vUv) : 0.0;
+      vec4 clip = projectionMatrix * vec4(0.0, 0.0, -depth, 1.0);
+      #ifdef USE_REVERSED_DEPTH_BUFFER
+        gl_FragDepth = depth > 0.0 ? clip.z / clip.w : 0.0;
+      #else
+        gl_FragDepth = depth > 0.0 ? 0.5 * (clip.z / clip.w + 1.0) : 1.0;
+      #endif
     }
     `,
     }),
@@ -1222,8 +1214,6 @@ function BackgroundImage() {
           enabled: { value: false },
           depthMap: { value: null },
           colorMap: { value: null },
-          cameraNear: { value: null },
-          cameraFar: { value: null },
           hasDepth: { value: false },
         },
       }),
@@ -1233,38 +1223,10 @@ function BackgroundImage() {
   // Store material in viewer context.
   const { mutable } = React.useContext(ViewerContext)!;
   mutable.current.backgroundMaterial = backgroundMaterial;
-  const backgroundMesh = React.useRef<THREE.Mesh>(null);
-  // Reused every frame to avoid a per-frame Vector3 allocation in the loop.
-  const lookdirRef = React.useRef(new THREE.Vector3());
-
-  // Update position and rotation in render loop.
-  useFrame(({ camera }) => {
-    if (!(camera instanceof THREE.PerspectiveCamera)) {
-      console.error(
-        "Camera is not a perspective camera, cannot render background image.",
-      );
-      return;
-    }
-
-    const mesh = backgroundMesh.current!;
-
-    // Position behind camera.
-    const lookdir = camera.getWorldDirection(lookdirRef.current);
-    mesh.position.copy(camera.position).addScaledVector(lookdir, 1.0);
-    mesh.quaternion.copy(camera.quaternion);
-
-    // Size based on camera parameters.
-    const f = camera.getFocalLength();
-    mesh.scale.set(camera.getFilmWidth() / f, camera.getFilmHeight() / f, 1.0);
-
-    // Update shader uniforms.
-    backgroundMaterial.uniforms.cameraNear.value = camera.near;
-    backgroundMaterial.uniforms.cameraFar.value = camera.far;
-  });
 
   return (
-    <mesh ref={backgroundMesh} material={backgroundMaterial}>
-      <planeGeometry attach="geometry" args={[1, 1]} />
+    <mesh frustumCulled={false} material={backgroundMaterial}>
+      <planeGeometry args={[2, 2]} />
     </mesh>
   );
 }

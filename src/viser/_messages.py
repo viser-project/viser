@@ -2399,6 +2399,7 @@ class GetRenderRequestMessage(Message, include_in_scene_serialization=False):
     # Correlation ID echoed back in the response, so concurrent get_render()
     # calls on the same client can be matched to their responses.
     render_uuid: str
+    include_depth: bool = False
 
     @override
     def redundancy_key(self) -> str:
@@ -2413,7 +2414,9 @@ class GetRenderRequestMessage(Message, include_in_scene_serialization=False):
 class GetRenderResponseMessage(Message, include_in_scene_serialization=False):
     """Message from client->server carrying a render."""
 
-    payload: bytes
+    # Color-only captures keep the original wire format. RGB-D pairs the encoded
+    # image with row-major little-endian float32 camera Z values.
+    payload: Union[bytes, Tuple[bytes, bytes]]
     # Correlation ID matching the originating GetRenderRequestMessage.
     render_uuid: str
 
