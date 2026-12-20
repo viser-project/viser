@@ -12,7 +12,9 @@ concurrency:
 
 jobs:
   e2e-tests:
-    runs-on: ubuntu-latest
+    # Not `ubuntu-latest`: the last Playwright release for Python 3.9 doesn't support
+    # Ubuntu 26.04.
+    runs-on: ubuntu-24.04
     strategy:
       # Don't cancel the other shards/versions when one fails -- we want the
       # full failure picture.

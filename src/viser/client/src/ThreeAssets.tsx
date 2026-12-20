@@ -15,6 +15,14 @@ import { MeshBasicMaterial } from "three";
 import { normalizeScale } from "./utils/normalizeScale";
 import { syncPointCloudGeometry } from "./utils/pointCloudGeometry";
 import { ViewerContext } from "./ViewerContext";
+import { MIN_INSTANCE_SCALE } from "./scene/AutoInstancer";
+import {
+  InstanceAppearance,
+  InstanceSource,
+  MeshBatch,
+} from "./scene/MeshBatch";
+import { drawnLayers, raycastOnlyLayers } from "./scene/raycastOnly";
+import { useInstanceSource } from "./scene/useInstanceSource";
 import {
   LabelRendererContext,
   LabelConfig,
@@ -114,6 +122,10 @@ export const PointCloud = React.forwardRef<
     // a same-size swap reuses it; a point-count change reallocates safely. See
     // syncPointCloudGeometry / syncBufferGeometry.
     syncPointCloudGeometry(geom, props.points, props.colors);
+    // Point clouds aren't culled, so this is only used for sorting opaque objects.
+    // It's not worth computing: it'd be more expensive than everything else
+    // about adding a point cloud. The radius is infinite for raycasting.
+    geom.boundingSphere ??= new THREE.Sphere(new THREE.Vector3(), Infinity);
   }, [props.points, props.colors]);
 
   // Material needs heavy per-frame uniform updates, so kept imperative.
@@ -355,36 +367,62 @@ export const CoordinateFrame = React.forwardRef<
   },
   ref,
 ) {
+  const [source] = React.useState(() => new InstanceSource());
   return (
-    <group ref={ref}>
-      <group scale={normalizeScale(scale)}>
-        {showAxes && (
-          <FrameMesh
-            axesLength={axesLength}
-            axesRadius={axesRadius}
-            originRadius={originRadius ?? axesRadius * 2}
-            originColor={originColor}
-          />
-        )}
-      </group>
+    <primitive object={source} ref={ref}>
+      {showAxes && (
+        <FrameAxes
+          source={source}
+          axesLength={axesLength}
+          axesRadius={axesRadius}
+          originRadius={originRadius ?? axesRadius * 2}
+          originColor={originColor}
+          scale={normalizeScale(scale)}
+        />
+      )}
       {children}
-    </group>
+    </primitive>
   );
 });
 
-function FrameMesh(props: {
+function FrameAxes(props: {
+  source: InstanceSource;
   axesLength: number;
   axesRadius: number;
   originRadius: number;
   originColor: number;
+  scale: [number, number, number];
 }) {
   const { axesLength, axesRadius, originRadius, originColor } = props;
   const geometry = React.useMemo(
     () => getFrameGeometry(axesLength, axesRadius, originRadius, originColor),
     [axesLength, axesRadius, originRadius, originColor],
   );
+
+  const [sx, sy, sz] = props.scale;
+  const appearance = React.useMemo<InstanceAppearance>(
+    () => ({ color: 0xffffff, scale: [sx, sy, sz] }),
+    [sx, sy, sz],
+  );
+  const mode = useInstanceSource(
+    props.source,
+    Math.min(sx, sy, sz) > MIN_INSTANCE_SCALE
+      ? {
+          key: `frame|${geometry.uuid}`,
+          makeBatch: () =>
+            new MeshBatch(geometry, frameMaterial.clone(), false, false),
+          appearance,
+        }
+      : null,
+  );
+  if (mode === null) return null;
   return (
-    <mesh geometry={geometry} material={frameMaterial}>
+    <mesh
+      geometry={geometry}
+      scale={props.scale}
+      material={frameMaterial}
+      layers={mode === "drawn" ? drawnLayers : raycastOnlyLayers}
+    >
       <OutlinesIfHovered enableCreaseAngle />
     </mesh>
   );
@@ -690,13 +728,14 @@ export const ViserLabel = React.forwardRef<
     message.props.anchor,
   ]);
 
-  // LabelRenderer handles position updates, visibility, and culling.
-  React.useImperativeHandle(ref, () => groupRef.current, []);
-
   // Use a selector to subscribe only to this node's children.
   const hasChildren = viewer.useSceneTree(message.name, (node) => {
     return node?.children && node.children.length > 0;
   });
+
+  // LabelRenderer handles position updates, visibility, and culling. The group
+  // below only exists if there are children.
+  React.useImperativeHandle(ref, () => groupRef.current, [hasChildren]);
 
   // Return null when no children - LabelRenderer handles the text rendering.
   // Return group when there are children - SceneTree needs it to apply transforms to child nodes.

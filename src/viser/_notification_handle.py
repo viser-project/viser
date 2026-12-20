@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import dataclasses
+import threading
 import warnings
 from typing import Any
 
@@ -23,6 +24,9 @@ class _NotificationHandleState:
     uuid: str
     props: NotificationProps
     removed: bool = False
+    lock: threading.RLock = dataclasses.field(
+        default_factory=threading.RLock, repr=False, compare=False
+    )
 
 
 class NotificationHandle(

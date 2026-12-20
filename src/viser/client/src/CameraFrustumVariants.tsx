@@ -1,7 +1,6 @@
 import { Line } from "./Line";
-import { useFrame } from "@react-three/fiber";
 import React from "react";
-import { HoverableContext } from "./HoverContext";
+import { useIsHovered } from "./HoverContext";
 import * as THREE from "three";
 import { CameraFrustumMessage } from "./WebsocketMessages";
 import { rgbToInt } from "./mesh/meshMaterialUtils";
@@ -39,17 +38,7 @@ export const CameraFrustumComponent = React.forwardRef<
   y *= scaleTuple[1];
   z *= scaleTuple[2];
 
-  const hoverContext = React.useContext(HoverableContext);
-  const [isHovered, setIsHovered] = React.useState(false);
-
-  useFrame(() => {
-    if (
-      hoverContext !== null &&
-      hoverContext.state.current.isHovered !== isHovered
-    ) {
-      setIsHovered(hoverContext.state.current.isHovered);
-    }
-  });
+  const isHovered = useIsHovered();
 
   // Memoized on geometry inputs only; <Line> rebuilds its geometry whenever
   // the `points` identity changes.

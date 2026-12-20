@@ -114,30 +114,60 @@ export interface KeyedStore<V> {
   setAll: (newState: Record<string, V>, replace?: boolean) => void;
   /** Subscribe to changes for a specific key. Returns unsubscribe. */
   subscribe: (key: string, listener: Listener) => () => void;
+  /** Run a function that makes many writes. Values update immediately, but
+   * subscribers are only notified at the end, at most once per key. */
+  batch: <T>(fn: () => T) => T;
 }
 
 export function createKeyedStore<V>(
   initialEntries?: Record<string, V>,
+  /** Called with every key that changes, as it changes. */
+  onChange?: (key: string) => void,
 ): KeyedStore<V> {
   const map = new Map<string, V>(
     initialEntries ? Object.entries(initialEntries) : [],
   );
   // Per-key listeners.
   const keyListeners = new Map<string, Set<Listener>>();
-  // Per-key version counters (bumped on every change to that key).
+  // Versions of existing keys, which are replaced on every change. They're unique
+  // across keys and time, so versions of deleted keys don't need to be kept.
   const keyVersions = new Map<string, number>();
+  let nextVersion = 1;
 
   function getVersion(key: string): number {
     return keyVersions.get(key) ?? 0;
   }
 
   function bumpVersion(key: string): void {
-    keyVersions.set(key, getVersion(key) + 1);
+    if (map.has(key)) keyVersions.set(key, nextVersion++);
+    else keyVersions.delete(key);
   }
 
+  let batchDepth = 0;
+  let batchedKeys = new Set<string>();
+
   function notifyKey(key: string): void {
+    onChange?.(key);
+    if (batchDepth > 0) {
+      batchedKeys.add(key);
+      return;
+    }
     const set = keyListeners.get(key);
     if (set) set.forEach((l) => l());
+  }
+
+  function batch<T>(fn: () => T): T {
+    batchDepth += 1;
+    try {
+      return fn();
+    } finally {
+      batchDepth -= 1;
+      if (batchDepth === 0 && batchedKeys.size > 0) {
+        const keys = batchedKeys;
+        batchedKeys = new Set();
+        keys.forEach((key) => keyListeners.get(key)?.forEach((l) => l()));
+      }
+    }
   }
 
   function get(key: string): V | undefined {
@@ -276,6 +306,7 @@ export function createKeyedStore<V>(
   useKeyedStore.set = set;
   useKeyedStore.setAll = setAll;
   useKeyedStore.subscribe = subscribeToKey;
+  useKeyedStore.batch = batch;
 
   return useKeyedStore as KeyedStore<V>;
 }

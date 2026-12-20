@@ -12,7 +12,7 @@ import { Notifications } from "@mantine/notifications";
 import { Stats } from "@react-three/drei";
 import { HDRJPGEnvironment } from "./HDRJPGEnvironment";
 import * as THREE from "three";
-import { Canvas, useThree, useFrame } from "@react-three/fiber";
+import { Canvas, useThree, useFrame, useStore } from "@react-three/fiber";
 import React, { useEffect, useMemo } from "react";
 import { ViewerMutable } from "./ViewerContext";
 import { InteractionController } from "./pointer/interactionController";
@@ -33,7 +33,7 @@ import { useDisclosure, useMediaQuery } from "@mantine/hooks";
 
 // Local imports.
 import { SynchronizedCameraControls } from "./CameraControls";
-import { SceneNodeThreeObject } from "./SceneTree";
+import { SceneNodeThreeObject, SceneNodeUpdater } from "./SceneTree";
 import { DragLayer } from "./DragLayer";
 import { KeyModifier, hasCmdCtrl, keyModifierFromEvent } from "./dragUtils";
 import { shallowArrayEqual } from "./utils/shallowArrayEqual";
@@ -52,6 +52,10 @@ import { Titlebar } from "./Titlebar";
 import { ViserModal } from "./Modal";
 import { CommandPalette } from "./CommandPalette";
 import { useSceneTreeState } from "./SceneTreeState";
+import { AutoInstancer } from "./scene/AutoInstancer";
+import { RAYCAST_ONLY_LAYER } from "./scene/raycastOnly";
+import { SceneNodeGraph } from "./scene/SceneNodeGraph";
+import { SceneNodeUpdates } from "./scene/SceneNodeUpdates";
 import { useEnvironmentState } from "./EnvironmentState";
 import { useDevSettingsStore } from "./DevSettingsStore";
 import { useInitialCameraState } from "./InitialCameraState";
@@ -90,6 +94,51 @@ const getDefaultServerFromUrl = (): string => {
   if (server.endsWith("/")) server = server.slice(0, -1);
   return server;
 };
+
+/** One-time configuration of the renderer. */
+function RendererSetup() {
+  const raycaster = useThree((state) => state.raycaster);
+
+  React.useLayoutEffect(() => {
+    raycaster.layers.enable(RAYCAST_ONLY_LAYER);
+  }, [raycaster]);
+
+  // Zustand holds on to a store's initial state. In the case of R3F's store, the
+  // arrays in it are shared with the current state until something is removed
+  // from them. Anything that was added before then would be retained forever,
+  // including buffers from scene nodes that have since been removed.
+  //
+  // This needs to happen after R3F's Provider sets `internal.active`, which is
+  // what makes the copy of `internal`.
+  const store = useStore();
+  React.useEffect(() => {
+    const initial = store.getInitialState().internal;
+    const current = store.getState().internal;
+    if (initial === current) return;
+    if (initial.subscribers === current.subscribers)
+      current.subscribers = [...current.subscribers];
+    if (initial.interaction === current.interaction)
+      current.interaction = [...current.interaction];
+    initial.subscribers = [];
+    initial.interaction = [];
+  }, [store]);
+  return null;
+}
+
+/** Objects for scene nodes that are drawn as part of a batch. */
+function AutoInstancedObjects() {
+  const { autoInstancer } = React.useContext(ViewerContext)!;
+  const scene = useThree((state) => state.scene);
+  React.useLayoutEffect(() => {
+    // Runs after three.js updates world matrices, and before it decides what to
+    // draw. This includes renders to images.
+    scene.onBeforeRender = () => autoInstancer.flush();
+    return () => {
+      scene.onBeforeRender = () => {};
+    };
+  }, [scene, autoInstancer]);
+  return <primitive object={autoInstancer.group} />;
+}
 
 /** Disables rendering when component is not in view. */
 const DisableRender = (): null => useFrame(() => null, 1000);
@@ -229,12 +278,17 @@ function ViewerRoot() {
     [],
   );
 
+  const [sceneNodeUpdates] = React.useState(() => new SceneNodeUpdates());
+  const [sceneNodeGraph] = React.useState(() => new SceneNodeGraph());
+  const [autoInstancer] = React.useState(() => new AutoInstancer());
+
   // Create the scene tree state and extract store and actions.
   const sceneTreeState = useSceneTreeState(
     mutable.current.nodeRefFromName,
     mutable.current.nodePoseData,
     // Deferred: requestRender is installed once the canvas mounts.
     () => mutable.current.requestRender(),
+    sceneNodeUpdates,
   );
 
   // Create the environment state and extract store and actions.
@@ -288,6 +342,9 @@ function ViewerRoot() {
     messageSource,
     useSceneTree: sceneTreeState.store,
     sceneTreeActions: sceneTreeState.actions,
+    sceneNodeUpdates,
+    sceneNodeGraph,
+    autoInstancer,
     useEnvironment: environmentState,
     useGui: guiState.store,
     useGuiConfig: guiState.configStore,
@@ -352,6 +409,7 @@ function ViewerContents({
         <Viewer2DCanvas />
         <ViewerCanvas>
           <FrameSynchronizedMessageHandler />
+          <SceneNodeUpdater />
         </ViewerCanvas>
       </>
     ),
@@ -782,6 +840,7 @@ function ViewerCanvas({ children }: { children: React.ReactNode }) {
         <SplatRenderContext>
           <AdaptiveDpr />
           {children}
+          <AutoInstancedObjects />
           <LabelRenderer>
             <DragLayer>
               <SceneNodeThreeObject name="" />
@@ -848,6 +907,7 @@ function ViewerCanvas({ children }: { children: React.ReactNode }) {
         // On-demand rendering: see ViewerMutable.requestRender.
         frameloop="demand"
       >
+        <RendererSetup />
         {!inView && <DisableRender />}
         {sceneContents}
       </Canvas>

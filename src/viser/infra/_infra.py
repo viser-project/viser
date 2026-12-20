@@ -36,7 +36,7 @@ from websockets.typing import Subprotocol
 
 import viser  # Import for version checking.
 
-from ._async_message_buffer import AsyncMessageBuffer
+from ._async_message_buffer import AsyncMessageBuffer, MessageWindow
 from ._messages import Message, is_binary_placeholder
 
 
@@ -46,6 +46,7 @@ class _ClientHandleState:
     # message_buffer: asyncio.Queue
     message_buffer: AsyncMessageBuffer
     event_loop: AbstractEventLoop
+    broadcast_buffer: AsyncMessageBuffer | None = None
 
 
 ClientId = NewType("ClientId", int)
@@ -382,6 +383,18 @@ class WebsockClientConnection(WebsockMessageHandler):
         """Get client message buffer."""
         return self._state.message_buffer
 
+    @override
+    def queue_message(self, message: Message) -> None:
+        broadcast_buffer = self._state.broadcast_buffer
+        # Atomic blocks keep messages from being sent, so don't wait for our own.
+        if (
+            message.after_broadcasts
+            and broadcast_buffer is not None
+            and not broadcast_buffer.in_atomic_block()
+        ):
+            message.after_broadcast_id = broadcast_buffer.message_counter - 1
+        super().queue_message(message)
+
 
 class WebsockServer(WebsockMessageHandler):
     """Websocket server abstraction. Communicates asynchronously with client
@@ -601,6 +614,7 @@ class WebsockServer(WebsockMessageHandler):
             client_state = _ClientHandleState(
                 AsyncMessageBuffer(event_loop, persistent_messages=False),
                 event_loop,
+                self._broadcast_buffer,
             )
             client_connection = WebsockClientConnection(client_id, client_state)
             self._client_state_from_id[client_id] = client_state
@@ -637,6 +651,7 @@ class WebsockServer(WebsockMessageHandler):
             # window generator's finally (which releases the GC cursor) then
             # ran only when the NEXT broadcast woke it, and on a quiet server
             # the stale cursor pinned the GC deletion floor indefinitely.
+            progress = _BroadcastProgress(self._broadcast_buffer, client_id)
             producer_consumer_tasks = [
                 asyncio.create_task(coro)
                 for coro in (
@@ -644,6 +659,7 @@ class WebsockServer(WebsockMessageHandler):
                         connection,
                         client_state.message_buffer,
                         client_id,
+                        progress=progress,
                     ),
                     _message_producer(
                         connection,
@@ -652,6 +668,7 @@ class WebsockServer(WebsockMessageHandler):
                         # End-of-replay marker: rides the BROADCAST buffer only
                         # (the per-client buffer has no persistent backlog).
                         backlog_done_message=self._backlog_done_message,
+                        progress=progress,
                     ),
                     _message_consumer(connection, handle_incoming, message_class),
                 )
@@ -921,10 +938,136 @@ def _append_aligned_buffers(
         current_offset += buf.nbytes
 
 
+_REPLAY_SPLIT_BYTES = 8 << 20
+"""While replaying a connection's backlog, start a new payload after this many
+bytes. Big scenes then appear progressively, and the client can free
+each payload's memory as the nodes in it are removed."""
+
+_LIVE_SPLIT_BYTES = 64 << 20
+"""Same as above, but for live messages. Much larger, since splitting a window
+breaks up `atomic()` blocks; it only needs to keep payloads well below browser
+limits on message/ArrayBuffer sizes."""
+
+
+def _encode_payload(
+    messages: list[dict[str, Any]],
+    binary_buffers: list[memoryview],
+    zstd: zstandard.ZstdCompressor,
+) -> bytes:
+    """Encode serialized messages. See :func:`_message_producer` for the format."""
+    inner = msgspec.msgpack.encode(
+        {
+            "messages": messages,
+            "timestampSec": time.perf_counter(),
+            "binaryBufferLengths": [b.nbytes for b in binary_buffers],
+        }
+    )
+    compressed = zstd.compress(inner)
+    parts: list[bytes | memoryview] = [
+        len(inner).to_bytes(8, "little"),
+        len(compressed).to_bytes(8, "little"),
+        compressed,
+    ]
+    _append_aligned_buffers(parts, binary_buffers, 16 + len(compressed))
+    return b"".join(parts)
+
+
+def _num_inline_bytes(serialized: dict[str, Any]) -> int:
+    """Size of values like images, files, and HTML."""
+    total = 0
+    for value in serialized.values():
+        if type(value) is bytes or type(value) is str:
+            total += len(value)
+        elif type(value) is dict:
+            total += _num_inline_bytes(value)
+    return total
+
+
+async def _send_window(
+    websocket: ServerConnection,
+    buffer: AsyncMessageBuffer,
+    window: MessageWindow,
+    split_bytes: int,
+    zstd: zstandard.ZstdCompressor,
+) -> None:
+    """Encode and send a window of messages, as multiple payloads if it contains
+    more than `split_bytes` of data."""
+    # Clients that are caught up with a stream wake together and see identical
+    # windows: only encode those once.
+    payload = buffer.get_cached_encoding(window)
+    if payload is not None:
+        await websocket.send(payload)
+        return
+
+    messages: list[dict[str, Any]] = []
+    binary_buffers: list[memoryview] = []
+    num_bytes = 0
+    split = False
+    for message in window:
+        num_buffers = len(binary_buffers)
+        messages.append(message.as_serializable_dict(binary_buffers))
+        num_bytes += sum(b.nbytes for b in binary_buffers[num_buffers:])
+        num_bytes += _num_inline_bytes(messages[-1])
+        if num_bytes >= split_bytes and message is not window[-1]:
+            await websocket.send(_encode_payload(messages, binary_buffers, zstd))
+            messages, binary_buffers = [], []
+            num_bytes = 0
+            split = True
+    payload = _encode_payload(messages, binary_buffers, zstd)
+    buffer.cache_encoding(window, None if split else payload)
+    await websocket.send(payload)
+
+
+class _BroadcastProgress:
+    """Tracks which broadcasted messages were sent to a client."""
+
+    def __init__(self, buffer: AsyncMessageBuffer, client_id: int) -> None:
+        self.buffer = buffer
+        self.client_id = client_id
+        self._sending = False
+        self._last_sent_id = -1
+        self._waiter: asyncio.Future[None] | None = None
+
+    @contextlib.contextmanager
+    def sending(self) -> Generator[None, None, None]:
+        """Should be used while sending a window from the buffer."""
+        last_id = self.buffer.generator_cursors[self.client_id]
+        self._sending = True
+        yield
+        self._sending = False
+        self._last_sent_id = last_id
+        self._wake()
+
+    def _wake(self) -> None:
+        if self._waiter is not None and not self._waiter.done():
+            self._waiter.set_result(None)
+
+    async def wait(self, message_id: int) -> None:
+        """Wait until all messages up to an ID were sent.
+
+        Atomic blocks keep messages from being sent. We give up on long ones: they
+        could be waiting for a response to the message that's waiting for us."""
+        loop = asyncio.get_running_loop()
+        while self.buffer.atomic_duration() < 0.1:
+            last_sent_id = self._last_sent_id
+            if not self._sending:
+                # Includes messages that were skipped.
+                last_sent_id = self.buffer.generator_cursors.get(self.client_id, -1)
+            if last_sent_id >= message_id:
+                return
+            self._waiter = loop.create_future()
+            timer = loop.call_later(0.05, self._wake)
+            try:
+                await self._waiter
+            finally:
+                timer.cancel()
+
+
 async def _message_producer(
     websocket: ServerConnection,
     buffer: AsyncMessageBuffer,
     client_id: int,
+    progress: _BroadcastProgress,
     backlog_done_message: Message | None = None,
 ) -> None:
     """Infinite loop to broadcast windows of messages from a buffer.
@@ -952,6 +1095,7 @@ async def _message_producer(
         client_id, backlog_done_message=backlog_done_message
     )
     zstd = zstandard.ZstdCompressor(level=1)
+    replaying = backlog_done_message is not None
     try:
         while not buffer.done:
             try:
@@ -959,26 +1103,34 @@ async def _message_producer(
             except StopAsyncIteration:
                 break
 
-            binary_buffers: list[memoryview] = []
-            serialized_messages = tuple(
-                message.as_serializable_dict(binary_buffers) for message in outgoing
-            )
-            inner = msgspec.msgpack.encode(
-                {
-                    "messages": serialized_messages,
-                    "timestampSec": time.perf_counter(),
-                    "binaryBufferLengths": tuple(b.nbytes for b in binary_buffers),
-                }
-            )
-            compressed = zstd.compress(inner)
+            split_bytes = _REPLAY_SPLIT_BYTES if replaying else _LIVE_SPLIT_BYTES
+            if buffer is progress.buffer:
+                with progress.sending():
+                    await _send_window(websocket, buffer, outgoing, split_bytes, zstd)
+            else:
+                for i, message in enumerate(outgoing):
+                    if message.after_broadcast_id == -1:
+                        continue
+                    # Other messages are more urgent.
+                    before, outgoing = outgoing.split(i)
+                    if len(before) > 0:
+                        await _send_window(websocket, buffer, before, split_bytes, zstd)
+                    await progress.wait(max(m.after_broadcast_id for m in outgoing))
+                    break
+                await _send_window(websocket, buffer, outgoing, split_bytes, zstd)
 
-            parts: list[bytes | memoryview] = [
-                len(inner).to_bytes(8, "little"),
-                len(compressed).to_bytes(8, "little"),
-                compressed,
-            ]
-            _append_aligned_buffers(parts, binary_buffers, 16 + len(compressed))
-            await websocket.send(b"".join(parts))
+            # The end-of-replay marker is always last in its window.
+            if outgoing[-1] is backlog_done_message:
+                replaying = False
+
+            # Don't keep arrays alive while waiting for the next window.
+            del outgoing
+
+            # send() only yields to the event loop under backpressure. Let
+            # other connections and incoming messages interleave with long
+            # replays.
+            if replaying:
+                await asyncio.sleep(0)
     finally:
         # Close the generator DETERMINISTICALLY. A cancellation delivered at
         # `websocket.send` leaves the generator suspended at its yield --

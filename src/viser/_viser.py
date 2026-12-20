@@ -22,11 +22,12 @@ from typing_extensions import Literal, deprecated
 
 from . import _client_autobuild, _messages, infra
 from . import transforms as tf
+from ._assignable_props_api import cast_vector
 from ._backwards_compat_shims import DeprecatedAttributeShim
 from ._gui_api import GuiApi, LiteralColor
 from ._gui_handles import _make_uuid
 from ._notification_handle import NotificationHandle, _NotificationHandleState
-from ._scene_api import SceneApi, cast_vector
+from ._scene_api import SceneApi
 from ._threadpool_exceptions import (
     print_awaited_callback_error,
     print_task_error,
@@ -1018,11 +1019,8 @@ class ClientHandle(DeprecatedAttributeShim if not TYPE_CHECKING else object):
         # Kick any windowed BROADCAST messages (server.scene updates, which
         # ride a different buffer than this request) toward the wire before
         # queueing the request: a capture should reflect scene updates made
-        # before the get_render() call. Best-effort, not a guarantee -- the
-        # two buffers are drained by independent producer tasks, so a
-        # backlogged broadcast producer can still lose the race -- but
-        # flushing first makes the request overtaking a scene update rare
-        # instead of routine (~one windowing delay of exposure).
+        # before the get_render() call. The request waits for these (see
+        # `Message.after_broadcasts`), so flushing first is only for latency.
         self._viser_server.flush()
         self._websock_connection.queue_message(
             _messages.GetRenderRequestMessage(
@@ -1450,17 +1448,17 @@ class ViserServer(DeprecatedAttributeShim if not TYPE_CHECKING else object):
             # consumed it.
             remove_message_ids: list[int] = []
             removed_ids_by_type: dict[str, set[str]] = {}
-            for msg_id, message in buffer.message_from_id.items():
-                if message.lifecycle_phase == "remove":
-                    assert (
-                        message.entity_type is not None
-                        and message.entity_id_field is not None
-                    )
-                    if deletable(msg_id):
-                        remove_message_ids.append(msg_id)
-                    removed_ids_by_type.setdefault(message.entity_type, set()).add(
-                        getattr(message, message.entity_id_field)
-                    )
+            for msg_id in buffer.tombstone_ids:
+                message = buffer.message_from_id[msg_id]
+                assert (
+                    message.entity_type is not None
+                    and message.entity_id_field is not None
+                )
+                if deletable(msg_id):
+                    remove_message_ids.append(msg_id)
+                removed_ids_by_type.setdefault(message.entity_type, set()).add(
+                    getattr(message, message.entity_id_field)
+                )
 
             # Second pass: purge updates whose target entity has a tombstone,
             # including scene-adjacent Set*Message variants that target a

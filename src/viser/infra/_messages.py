@@ -74,6 +74,10 @@ def _prepare_for_deserialization(value: Any, annotation: Type) -> Any:
     return value
 
 
+_PASSTHROUGH_TYPES = frozenset({str, int, float, bool, bytes, type(None)})
+"""Exact types that msgpack encodes as-is."""
+
+
 def _prepare_for_serialization(
     value: Any,
     annotation: object,
@@ -88,6 +92,14 @@ def _prepare_for_serialization(
 
     If ``binary_buffers`` is None, numpy arrays are inlined as memoryviews
     in the serialized dict itself."""
+    # Fast path for the most common types.
+    t = type(value)
+    if t in _PASSTHROUGH_TYPES and (
+        t is annotation
+        or not (annotation is float or annotation is int or annotation is bool)
+    ):
+        return value
+
     if annotation is Any:
         annotation = type(value)
 
@@ -212,6 +224,11 @@ class Message(abc.ABC):
     entity_type: ClassVar[Optional[str]] = None
     lifecycle_phase: ClassVar[Optional[str]] = None
     entity_id_field: ClassVar[Optional[str]] = None
+    after_broadcasts: ClassVar[bool] = False
+    """For per-client messages that should only be received after messages that were
+    broadcasted before them."""
+    # Not a field. Set when messages are queued.
+    after_broadcast_id = -1
 
     # Required on every viser Message subclass (enforced in
     # viser._messages.Message.__init_subclass__). Type-only declaration here
