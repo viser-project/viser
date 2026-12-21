@@ -4,6 +4,7 @@ from typing import Tuple, Type
 
 import numpy as np
 import numpy.typing as npt
+import pytest
 from hypothesis import given, settings
 from hypothesis import strategies as st
 
@@ -51,6 +52,55 @@ def test_so3_rpy_bijective(_random_module):
     T = sample_transform(vtf.SO3, (), dtype=np.float64)
     rpy = T.as_rpy_radians()
     assert_transforms_close(T, vtf.SO3.from_rpy_radians(rpy.roll, rpy.pitch, rpy.yaw))
+
+
+@pytest.mark.parametrize(
+    "dtype,offset",
+    [
+        # Exactly at gimbal lock, and close to it.
+        (np.float32, 0.0),
+        (np.float32, 1e-5),
+        (np.float64, 0.0),
+        (np.float64, 1e-9),
+    ],
+)
+@pytest.mark.parametrize("sign", [1.0, -1.0])
+def test_so3_rpy_gimbal_lock(dtype: npt.DTypeLike, offset: float, sign: float):
+    """Check the Euler angle round trip at and near pitch = +/-pi/2."""
+    rng = np.random.default_rng(0)
+    roll, yaw = rng.uniform(-np.pi, np.pi, size=(2, 100)).astype(dtype)
+    pitch = np.full_like(roll, sign * (np.pi / 2 - offset))
+    T = vtf.SO3.from_rpy_radians(roll, pitch, yaw)
+
+    rpy = T.as_rpy_radians()
+    assert_transforms_close(T, vtf.SO3.from_rpy_radians(rpy.roll, rpy.pitch, rpy.yaw))
+    if offset == 0.0:
+        np.testing.assert_array_equal(rpy.yaw, 0.0)
+
+
+@pytest.mark.parametrize("sign,expected_roll", [(1.0, -0.2), (-1.0, 0.8)])
+def test_so3_rpy_gimbal_lock_values(sign: float, expected_roll: float):
+    """At gimbal lock, yaw is zero and roll holds the defined combination."""
+    rpy = vtf.SO3.from_rpy_radians(0.3, sign * np.pi / 2, 0.5).as_rpy_radians()
+    assert_arrays_close(np.array(rpy), np.array([expected_roll, sign * np.pi / 2, 0.0]))
+    # Unbatched rotations give scalars, not 0-d arrays.
+    assert all(isinstance(angle, np.float64) for angle in rpy)
+
+
+@pytest.mark.parametrize("dtype", [np.float32, np.float64])
+@pytest.mark.parametrize("scale", [1e-4, 1e3])
+def test_so3_rpy_unnormalized(dtype: npt.DTypeLike, scale: float):
+    """Angles do not depend on the norm of the quaternion."""
+    wxyz = vtf.SO3.sample_uniform(np.random.default_rng(0), (1000,)).wxyz
+    T = vtf.SO3((scale * wxyz).astype(dtype))
+    rpy = T.as_rpy_radians()
+    assert_arrays_close(vtf.SO3.from_rpy_radians(*rpy).as_matrix(), T.as_matrix())
+
+
+def test_so3_rpy_integer_quaternion():
+    """Integer quaternions have no `get_epsilon` entry, but are valid here."""
+    rpy = vtf.SO3(np.array([0, 0, 0, 1])).as_rpy_radians()
+    assert_arrays_close(np.array(rpy), np.array([0.0, 0.0, np.pi]))
 
 
 @general_group_test

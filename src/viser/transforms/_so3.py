@@ -138,24 +138,50 @@ class SO3(
     def as_rpy_radians(self) -> RollPitchYaw:
         """Computes roll, pitch, and yaw angles. Uses the ZYX mobile robot convention.
 
+        At gimbal lock (pitch = +/-pi/2), only roll - yaw or roll + yaw is
+        defined, and yaw is set to zero.
+
         Returns:
             NamedTuple containing Euler angles in radians.
         """
-        return RollPitchYaw(
-            roll=self.compute_roll_radians(),
-            pitch=self.compute_pitch_radians(),
-            yaw=self.compute_yaw_radians(),
+        return RollPitchYaw(*self._compute_rpy_radians())
+
+    def _compute_rpy_radians(self) -> Tuple[onpt.NDArray[onp.floating], ...]:
+        # Quaternion-direct conversion (Bernardes and Viollet, 2022), as in
+        # scipy's Rotation.as_euler("xyz"). It stays accurate near gimbal lock
+        # (pitch = +/-pi/2), where only roll - yaw or roll + yaw is defined;
+        # there, yaw is set to zero.
+        w, x, y, z = onp.moveaxis(self.wxyz, -1, 0)
+        a, b, c, d = w - y, x + z, y + w, z - x
+        norm_ab, norm_cd = onp.hypot(a, b), onp.hypot(c, d)
+        pitch = 2 * onp.arctan2(norm_cd, norm_ab) - onp.pi / 2
+        half_sum, half_diff = onp.arctan2(b, a), onp.arctan2(d, c)
+        # Relative to the quaternion norm, so that unnormalized input works.
+        eps = 64 * onp.finfo(half_sum.dtype).eps * onp.hypot(norm_ab, norm_cd)
+        roll = onp.where(
+            norm_cd < eps,
+            2 * half_sum,
+            onp.where(norm_ab < eps, -2 * half_diff, half_sum - half_diff),
         )
+        yaw = onp.where((norm_ab < eps) | (norm_cd < eps), 0.0, half_sum + half_diff)
+        # Wrap to [-pi, pi], keeping +pi as +pi.
+        roll = onp.where(roll > onp.pi, roll - 2 * onp.pi, roll)
+        roll = onp.where(roll < -onp.pi, roll + 2 * onp.pi, roll)
+        yaw = onp.where(yaw > onp.pi, yaw - 2 * onp.pi, yaw)
+        yaw = onp.where(yaw < -onp.pi, yaw + 2 * onp.pi, yaw)
+        # `[()]` turns the 0-d arrays from `onp.where` back into scalars.
+        return roll[()], pitch, yaw[()]
 
     def compute_roll_radians(self) -> onpt.NDArray[onp.floating]:
         """Compute roll angle. Uses the ZYX mobile robot convention.
 
+        At gimbal lock (pitch = +/-pi/2), only roll - yaw or roll + yaw is
+        defined. Yaw is set to zero, so roll holds that combination.
+
         Returns:
             Euler angle in radians.
         """
-        # https://en.wikipedia.org/wiki/Conversion_between_quaternions_and_Euler_angles#Quaternion_to_Euler_angles_conversion
-        q0, q1, q2, q3 = onp.moveaxis(self.wxyz, -1, 0)
-        return onp.arctan2(2 * (q0 * q1 + q2 * q3), 1 - 2 * (q1**2 + q2**2))
+        return self._compute_rpy_radians()[0]
 
     def compute_pitch_radians(self) -> onpt.NDArray[onp.floating]:
         """Compute pitch angle. Uses the ZYX mobile robot convention.
@@ -163,21 +189,18 @@ class SO3(
         Returns:
             Euler angle in radians.
         """
-        # https://en.wikipedia.org/wiki/Conversion_between_quaternions_and_Euler_angles#Quaternion_to_Euler_angles_conversion
-        q0, q1, q2, q3 = onp.moveaxis(self.wxyz, -1, 0)
-        # Clip: rounding can push the argument slightly past +/-1 near gimbal
-        # lock (pitch = +/-pi/2), where arcsin would return NaN.
-        return onp.arcsin(onp.clip(2 * (q0 * q2 - q3 * q1), -1.0, 1.0))
+        return self._compute_rpy_radians()[1]
 
     def compute_yaw_radians(self) -> onpt.NDArray[onp.floating]:
         """Compute yaw angle. Uses the ZYX mobile robot convention.
 
+        At gimbal lock (pitch = +/-pi/2), only roll - yaw or roll + yaw is
+        defined, and yaw is set to zero.
+
         Returns:
             Euler angle in radians.
         """
-        # https://en.wikipedia.org/wiki/Conversion_between_quaternions_and_Euler_angles#Quaternion_to_Euler_angles_conversion
-        q0, q1, q2, q3 = onp.moveaxis(self.wxyz, -1, 0)
-        return onp.arctan2(2 * (q0 * q3 + q1 * q2), 1 - 2 * (q2**2 + q3**2))
+        return self._compute_rpy_radians()[2]
 
     # Factory.
 
