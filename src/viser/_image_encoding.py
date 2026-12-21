@@ -31,6 +31,9 @@ def cv2_imencode_with_fallback(
         # Fall back to imageio if cv2 is not available.
         import imageio.v3 as iio
 
+        if format == "jpeg" and image.ndim == 3 and image.shape[-1] == 4:
+            image = image[..., :3]
+
         if channel_ordering == "bgr":
             # Convert to BGR if needed.
             image = image[
