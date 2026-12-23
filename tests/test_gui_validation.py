@@ -6,14 +6,19 @@ these now raise a descriptive ``ValueError``.
 Also: container-context misuse (overlapping ``with`` blocks on one handle).
 """
 
+import asyncio
 import threading
+from typing import Dict
 from unittest.mock import patch
 
 import pytest
 
 import viser
 import viser._client_autobuild
+from viser import _messages
+from viser.infra import ClientId
 
+from .thread_isolation import run_isolated
 from .utils import viser_server
 
 
@@ -156,3 +161,28 @@ def test_number_and_vector_precision_covers_creation_values() -> None:
             "e", initial_value=(1.0, 2.0, 3.0), min=(0.125, 0.0, 0.0), step=0.5
         )
         assert precision_of(v) == 3
+
+
+@patch.object(viser._client_autobuild, "ensure_client_is_built", lambda: None)
+@pytest.mark.parametrize("kwargs", [{"step": 0.1}, {"min": 0.5}, {"max": 2.5}])
+def test_number_keeps_fractional_client_edits(kwargs: Dict[str, float]) -> None:
+    """Values from the client are cast to the type of the current value. An
+    integer initial value combined with a float step, min, or max used to stay
+    an integer, so typing 1.7 was truncated to 1 and dropped as unchanged."""
+    with viser_server() as server:
+        number = server.gui.add_number("a", initial_value=1, **kwargs)
+        run_isolated(
+            lambda: asyncio.run(
+                server.gui._handle_gui_updates(
+                    ClientId(0),
+                    _messages.GuiUpdateMessage(
+                        uuid=number._impl.uuid, updates={"value": 1.7}
+                    ),
+                )
+            )
+        )
+        assert number.value == 1.7
+
+        # Integers are preserved when no argument is a float.
+        number = server.gui.add_number("b", initial_value=1, min=0, max=5, step=1)
+        assert type(number.value) is int
