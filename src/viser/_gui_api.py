@@ -2125,7 +2125,7 @@ class GuiApi:
         Returns:
             A handle that can be used to interact with the GUI element.
         """
-        value = initial_value
+        value: IntOrFloat = initial_value
 
         assert isinstance(value, (int, float))
         if min is not None and max is not None and max < min:
@@ -2142,6 +2142,15 @@ class GuiApi:
             )
         if step is not None and step <= 0:
             raise ValueError(f"add_number: step ({step}) must be > 0.")
+
+        # GUI callbacks cast incoming values to match the type of the initial value. If
+        # the min, max, or step is a float, we should cast to a float.
+        #
+        # This should also match what the IntOrFloat TypeVar resolves to.
+        if type(value) is int and (
+            type(min) is float or type(max) is float or type(step) is float
+        ):
+            value = float(value)  # type: ignore
 
         if step is None:
             # It's ok that `step` is always a float, even if the value is an integer,
