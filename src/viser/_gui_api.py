@@ -2629,6 +2629,9 @@ class GuiApi:
                 "sorted in non-decreasing order."
             )
 
+        # Give all elements the same Python type: (0, 2.5) => (0.0, 2.5).
+        initial_value = tuple(np.asarray(initial_value).tolist())
+
         # GUI callbacks cast incoming values to match the type of the initial value. If
         # any of the arguments are floats, we should always use a float value.
         #

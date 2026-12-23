@@ -365,6 +365,73 @@ def test_numpy_assignment_to_int_tuple_rounds_not_truncates() -> None:
         assert all(type(x) is int for x in ms.value)
 
 
+def _edit_from_client(
+    server: viser.ViserServer, handle: viser.GuiInputHandle, value: list
+) -> None:
+    """Handle the message that a client sends when the user edits an input."""
+    message = _messages.GuiUpdateMessage(
+        uuid=handle._impl.uuid, updates={"value": value}
+    )
+    run_isolated(
+        lambda: asyncio.run(server.gui._handle_gui_updates(ClientId(0), message))
+    )
+
+
+def test_tuple_value_assignment_preserves_element_types() -> None:
+    """Assigned tuples must be cast to the handle's element type, like numpy
+    arrays. Client edits are cast to the type of the stored elements, so ints
+    left in a float handle truncated them (0.25 -> 0), and a mix of ints and
+    floats raised an AssertionError."""
+    with _server() as server:
+        vec2 = server.gui.add_vector2("v2", (0.0, 0.0))
+        vec3 = server.gui.add_vector3("v3", (0.0, 0.0, 0.0))
+        ms = server.gui.add_multi_slider(
+            "m", min=0.0, max=10.0, step=0.05, initial_value=(0.0, 1.0)
+        )
+        for handle, assigned in (
+            (vec2, (0, 1)),
+            (vec3, (0, 0, 1)),
+            (vec3, (0.5, 0, 0)),
+            (ms, (2, 8)),
+            (ms, (2, 5, 8)),  # Different number of thumbs.
+            (ms, np.array([2, 4, 6, 8])),
+        ):
+            handle.value = assigned  # type: ignore[assignment]
+            assert handle.value == tuple(assigned)
+            _edit_from_client(server, handle, [0.25, *assigned[1:]])
+            assert handle.value == (0.25, *assigned[1:])
+
+        # Int handles stay int, with the same rounding as numpy arrays.
+        ms_int = server.gui.add_multi_slider(
+            "mi", min=0, max=20, step=1, initial_value=(0, 1)
+        )
+        ms_int.value = (2, 9.999)  # type: ignore[assignment]
+        assert ms_int.value == (2, 10)
+        assert all(type(x) is int for x in ms_int.value)
+
+
+def test_multi_slider_mixed_initial_value() -> None:
+    """The elements of ``initial_value`` must get one common type. They used to
+    keep their own types, which raised an AssertionError on the first client
+    edit."""
+    with _server() as server:
+        for initial_value, edited in (
+            ((0, 2.5), (0.5, 2.5)),
+            ((0, np.float32(2.5)), (0.5, 2.5)),
+            ((0, np.int64(5)), (1, 5)),
+        ):
+            ms = server.gui.add_multi_slider(
+                "m",
+                min=0,
+                max=10,
+                step=1,
+                initial_value=initial_value,  # type: ignore[arg-type]
+            )
+            assert ms.value == initial_value
+            _edit_from_client(server, ms, list(edited))
+            assert ms.value == edited
+
+
 def test_gui_container_target_is_per_instance() -> None:
     """A folder context on one GuiApi must not leak its container target into a
     different GuiApi instance (the thread map must be per-instance)."""
