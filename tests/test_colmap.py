@@ -1,4 +1,4 @@
-"""Regression tests for COLMAP binary image names and record alignment."""
+"""Regression tests for the COLMAP binary readers."""
 
 import struct
 from pathlib import Path
@@ -7,7 +7,7 @@ from typing import List, Tuple
 import numpy as np
 import pytest
 
-from viser.extras.colmap import read_images_binary
+from viser.extras.colmap import read_cameras_binary, read_images_binary
 
 
 def _write_images_binary(
@@ -91,3 +91,45 @@ def test_read_images_binary_rejects_invalid_utf8(tmp_path: Path, name: bytes) ->
 
     with pytest.raises(UnicodeDecodeError):
         read_images_binary(path)
+
+
+def _write_cameras_binary(
+    path: Path, cameras: List[Tuple[int, int, int, List[float]]]
+) -> None:
+    with path.open("wb") as fid:
+        fid.write(struct.pack("<Q", len(cameras)))
+        for camera_id, (model_id, width, height, params) in enumerate(cameras, start=1):
+            fid.write(struct.pack("<iiQQ", camera_id, model_id, width, height))
+            fid.write(struct.pack(f"<{len(params)}d", *params))
+
+
+@pytest.mark.parametrize(
+    ("model_id", "model_name", "num_params"),
+    [
+        (11, "RAD_TAN_THIN_PRISM_FISHEYE", 16),
+        (12, "SIMPLE_DIVISION", 4),
+        (13, "DIVISION", 5),
+        (14, "SIMPLE_FISHEYE", 3),
+        (15, "FISHEYE", 4),
+        (16, "EUCM", 6),
+        (17, "EQUIRECTANGULAR", 2),
+    ],
+)
+def test_read_cameras_binary_newer_models(
+    tmp_path: Path, model_id: int, model_name: str, num_params: int
+) -> None:
+    # The PINHOLE camera after it is only read correctly if the record
+    # length of the newer model is right.
+    path = tmp_path / "cameras.bin"
+    params = [0.5 * (i + 1) for i in range(num_params)]
+    _write_cameras_binary(
+        path, [(model_id, 640, 480, params), (1, 320, 240, [1.0, 2.0, 3.0, 4.0])]
+    )
+
+    cameras = read_cameras_binary(path)
+
+    assert cameras[1].model == model_name
+    np.testing.assert_array_equal(cameras[1].params, params)
+    assert cameras[2].model == "PINHOLE"
+    assert (cameras[2].width, cameras[2].height) == (320, 240)
+    np.testing.assert_array_equal(cameras[2].params, [1, 2, 3, 4])
