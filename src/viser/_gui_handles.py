@@ -238,9 +238,15 @@ class _GuiInputHandle(
         value = self._coerce_assigned_value(value)
         if isinstance(value, np.ndarray):
             assert len(value.shape) <= 1, f"{value.shape} should be at most 1D!"
-            # Preserve each element's expected Python type -- float for vectors,
+            value = tuple(value.tolist())  # type: ignore
+
+        current = self._impl.value
+        if isinstance(current, tuple) and len(current) > 0:
+            # Preserve the elements' expected Python type -- float for vectors,
             # int for colors. A blanket `float(...)` would turn an int tuple into
             # floats, and the `tuple(...)` cast below does not restore types.
+            # Client edits are cast to the type of the elements that we store
+            # here, so an int in a float handle would truncate them.
             #
             # When the target type is int (bool excluded) and the incoming
             # element is a float, ROUND instead of casting: `int(2.9)`
@@ -249,17 +255,8 @@ class _GuiInputHandle(
             # round-half-even ("banker's rounding": 0.5 -> 0, 1.5 -> 2) --
             # exact .5 inputs are rare for this path and half-even is the
             # documented Python convention.
-            elems = value.tolist()
-            current = self._impl.value
-            if isinstance(current, tuple) and len(current) == len(elems):
-                value = tuple(
-                    type(c)(round(e))
-                    if type(c) is int and isinstance(e, float)
-                    else type(c)(e)
-                    for c, e in zip(current, elems)
-                )  # type: ignore
-            else:
-                value = tuple(elems)  # type: ignore
+            typ = type(current[0])
+            value = tuple(typ(round(e)) if typ is int else typ(e) for e in value)  # type: ignore
 
         # Convert to internal type early so we can compare.
         value = type(self._impl.value)(value)  # type: ignore
