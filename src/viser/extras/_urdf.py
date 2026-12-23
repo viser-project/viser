@@ -279,14 +279,17 @@ class ViserUrdf:
             )
             name = _viser_name_from_frame(scene, link_name, prefixed_root_node_name)
 
-            # Scale + transform the mesh. (these will mutate it!)
+            # Transform + scale the mesh. (these will mutate it!)
             #
             # It's important that we use apply_transform() instead of unpacking
             # the rotation/translation terms, since the scene graph transform
             # can also contain scale and reflection terms.
+            #
+            # The scale needs to be applied last, so that it also applies to
+            # the offset between the geometry and its link.
             mesh = mesh.copy()
-            mesh.apply_scale(self._scale)
             mesh.apply_transform(T_parent_child)
+            mesh.apply_scale(self._scale)
 
             if mesh_color_override is None:
                 self._meshes.append(self._target.scene.add_mesh_trimesh(name, mesh))
