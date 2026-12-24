@@ -35,16 +35,18 @@ export default function FormComponent({
   );
 
   const setFormDirty = viewer.guiActions.setFormDirty;
-  const messageSender = guiContext.messageSender;
+  // Not throttled: the throttle keeps only the newest message, so a submit or
+  // dirty message could replace the value typed just before it.
+  const flushAndSend = guiContext.flushAndSend;
   const handleSubmit = (e: React.FormEvent<HTMLFormElement>) => {
     e.preventDefault();
-    messageSender({ type: "GuiFormSubmitMessage", uuid });
+    flushAndSend({ type: "GuiFormSubmitMessage", uuid });
   };
 
   const onChangeAny = () => {
     if (!isDirty) {
       setFormDirty(uuid);
-      messageSender({ type: "GuiFormDirtyMessage", uuid });
+      flushAndSend({ type: "GuiFormDirtyMessage", uuid });
     }
   };
 

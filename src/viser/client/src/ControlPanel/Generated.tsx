@@ -1,5 +1,6 @@
 import { ViewerContext } from "../ViewerContext";
 import { useThrottledMessageSender } from "../WebsocketUtils";
+import { Message } from "../WebsocketMessages";
 import { GuiComponentContext } from "./GuiComponentContext";
 import { shallowObjectEqual } from "../utils/shallowObjectKeysEqual";
 
@@ -69,7 +70,8 @@ export function GuiComponentContextProvider({
 }) {
   const viewer = React.useContext(ViewerContext)!;
   const updateGuiProps = viewer.guiActions.updateGuiProps;
-  const messageSender = useThrottledMessageSender(50).send;
+  const { send: messageSender, flush: flushMessages } =
+    useThrottledMessageSender(50);
 
   // Stable identity: a fresh value object per render would re-render every
   // consumer (all generated inputs) whenever this provider renders.
@@ -78,6 +80,10 @@ export function GuiComponentContextProvider({
       folderDepth: 0,
       GuiContainer: GuiContainer,
       messageSender: messageSender,
+      flushAndSend: (message: Message) => {
+        flushMessages();
+        viewer.mutable.current.sendMessage(message);
+      },
       setValue: (uuid: string, value: NonNullable<unknown>) => {
         updateGuiProps(uuid, { value: value });
         messageSender({
@@ -87,7 +93,7 @@ export function GuiComponentContextProvider({
         });
       },
     }),
-    [messageSender, updateGuiProps],
+    [messageSender, flushMessages, updateGuiProps, viewer.mutable],
   );
   return (
     <GuiComponentContext.Provider value={value}>
