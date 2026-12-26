@@ -1,4 +1,4 @@
-"""Regression tests for COLMAP binary image names and record alignment."""
+"""Regression tests for COLMAP image names and record alignment."""
 
 import struct
 from pathlib import Path
@@ -7,7 +7,27 @@ from typing import List, Tuple
 import numpy as np
 import pytest
 
-from viser.extras.colmap import read_images_binary
+from viser.extras.colmap import read_images_binary, read_images_text
+
+
+def test_read_images_text_preserves_whitespace_in_names(tmp_path: Path) -> None:
+    path = tmp_path / "images.txt"
+    path.write_text(
+        "1 1 0 0 0 0 0 0 7   café visit/frame  01.png\n"
+        "1.25 -2.5 123 3 4 -1\n"
+        "2 1 0 0 0 0 0 0 8 frame02.png\n"
+        "\n",
+        encoding="utf-8",
+    )
+
+    images = read_images_text(path)
+
+    assert images[1].name == "café visit/frame  01.png"
+    assert images[1].camera_id == 7
+    np.testing.assert_array_equal(images[1].xys, [[1.25, -2.5], [3, 4]])
+    np.testing.assert_array_equal(images[1].point3D_ids, [123, -1])
+    assert images[2].name == "frame02.png"
+    assert images[2].xys.shape == (0, 2)
 
 
 def _write_images_binary(

@@ -177,14 +177,15 @@ def read_images_text(path: Union[str, Path]) -> Dict[int, Image]:
         void Reconstruction::WriteImagesText(const std::string& path)
     """
     images = {}
-    with open(path, "r") as fid:
+    with open(path, "r", encoding="utf-8") as fid:
         while True:
             line = fid.readline()
             if not line:
                 break
             line = line.strip()
             if len(line) > 0 and line[0] != "#":
-                elems = line.split()
+                # After the nine numeric fields, the entire remainder is the image name.
+                elems = line.split(maxsplit=9)
                 image_id = int(elems[0])
                 qvec = np.array(tuple(map(float, elems[1:5])))
                 tvec = np.array(tuple(map(float, elems[5:8])))
