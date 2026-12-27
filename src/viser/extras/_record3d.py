@@ -14,23 +14,25 @@ import numpy.typing as npt
 from ..transforms import SO3
 
 
-def _resize_nearest(array: npt.NDArray, target_shape: Tuple[int, int]) -> npt.NDArray:
-    """Resize array to target shape using nearest neighbor interpolation.
+def _resize_nearest(
+    array: npt.NDArray, target_shape: Tuple[int, int], stride: int = 1
+) -> npt.NDArray:
+    """Resize by nearest neighbor, computing only the requested samples.
 
     Args:
         array: Input array with shape (H, W) or (H, W, C).
-        target_shape: Target (height, width).
+        target_shape: Target (height, width) before subsampling.
+        stride: Step between samples in the target image.
 
     Returns:
-        Resized array with shape (target_shape[0], target_shape[1]) or
-        (target_shape[0], target_shape[1], C) if input has channels.
+        The resized array sampled at [::stride, ::stride].
     """
     h_src, w_src = array.shape[:2]
     h_tgt, w_tgt = target_shape
 
     # Compute indices for nearest neighbor sampling.
-    row_indices = (np.arange(h_tgt) * h_src / h_tgt).astype(np.int32)
-    col_indices = (np.arange(w_tgt) * w_src / w_tgt).astype(np.int32)
+    row_indices = np.arange(h_tgt)[::stride] * h_src // h_tgt
+    col_indices = np.arange(w_tgt)[::stride] * w_src // w_tgt
 
     # Apply indexing to resize.
     return array[row_indices[:, None], col_indices[None, :]]
@@ -155,23 +157,21 @@ class Record3dFrame:
         self, downsample_factor: int = 1
     ) -> Tuple[npt.NDArray[np.float32], npt.NDArray[np.uint8]]:
         rgb = self.rgb[::downsample_factor, ::downsample_factor]
-        target_shape = (rgb.shape[0], rgb.shape[1])
-        depth = _resize_nearest(self.depth, target_shape)
+        target_shape = self.rgb.shape[:2]
+        depth = _resize_nearest(self.depth, target_shape, downsample_factor)
         mask = cast(
             npt.NDArray[np.bool_],
-            _resize_nearest(self.mask, target_shape),
+            _resize_nearest(self.mask, target_shape, downsample_factor),
         )
         assert depth.shape == rgb.shape[:2]
 
         K = self.K
         T_world_camera = self.T_world_camera
 
-        img_wh = rgb.shape[:2][::-1]
-
-        grid = (
-            np.stack(np.meshgrid(np.arange(img_wh[0]), np.arange(img_wh[1])), 2) + 0.5
-        )
-        grid = grid * downsample_factor
+        # Project the centers of the original RGB pixels selected by the stride.
+        rows = np.arange(target_shape[0])[::downsample_factor]
+        cols = np.arange(target_shape[1])[::downsample_factor]
+        grid = np.stack(np.meshgrid(cols, rows), axis=-1) + 0.5
 
         homo_grid = np.pad(grid[mask], np.array([[0, 0], [0, 1]]), constant_values=1)
         local_dirs = np.einsum("ij,bj->bi", np.linalg.inv(K), homo_grid)
