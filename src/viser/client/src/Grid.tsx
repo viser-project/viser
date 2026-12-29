@@ -20,6 +20,7 @@ const vertexShader = /* glsl */ `
 
   varying vec3 localPosition;
   varying vec4 worldPosition;
+  varying float upSign;
 
   uniform vec3 worldCamProjPosition;
   uniform vec3 worldPlanePosition;
@@ -36,6 +37,10 @@ const vertexShader = /* glsl */ `
       worldPosition.xyz += (worldCamProjPosition - worldPlanePosition);
       localPosition = (inverse(modelMatrix) * worldPosition).xyz;
     }
+
+    vec3 worldNormal = normalize((modelMatrix * vec4(0.0, 1.0, 0.0, 0.0)).xyz);
+    // The tolerance keeps rounding noise from flipping vertical grids.
+    upSign = worldNormal.y < -1e-3 ? -1.0 : 1.0;
 
     gl_Position = projectionMatrix * viewMatrix * worldPosition;
 
@@ -61,6 +66,7 @@ const fragmentShader = /* glsl */ `
 
   varying vec3 localPosition;
   varying vec4 worldPosition;
+  varying float upSign;
 
   uniform vec3 worldCamProjPosition;
   uniform float cellSize;
@@ -102,11 +108,12 @@ const fragmentShader = /* glsl */ `
     vec3 toneMappedGridColor = gl_FragColor.rgb;
 
     // Shadow mask: 1.0 = fully lit, 0.0 = fully shadowed.
-    // Only show shadows from the top of the grid plane. The position.xzy
-    // swizzle in the vertex shader flips the winding order, so
-    // gl_FrontFacing is inverted: !gl_FrontFacing corresponds to the top.
+    // Only show shadows from the top of the grid plane: the side facing the
+    // scene's up direction. The position.xzy swizzle in the vertex shader flips
+    // the winding order, so !gl_FrontFacing is the local +Y side.
     float shadowMask = getShadowMask();
-    float shadowAlpha = !gl_FrontFacing ? (1.0 - shadowMask) * shadowOpacity * fade : 0.0;
+    bool isTop = gl_FrontFacing == (upSign < 0.0);
+    float shadowAlpha = isTop ? (1.0 - shadowMask) * shadowOpacity * fade : 0.0;
 
     // Apply fade to plane opacity.
     float fadedPlaneOpacity = planeOpacity * fade;
