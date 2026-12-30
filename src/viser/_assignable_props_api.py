@@ -2,7 +2,7 @@ from __future__ import annotations
 
 import abc
 from functools import cached_property
-from typing import Any, Dict, Generic, Protocol, TypeVar, get_type_hints
+from typing import Any, Dict, Generic, Protocol, Tuple, TypeVar, get_type_hints
 
 import numpy as np
 import numpy.typing as npt
@@ -56,6 +56,8 @@ class AssignablePropsBase(Generic[TImpl]):
             return np.asarray(value).astype(np.float64)
         elif hint == npt.NDArray[np.uint8] and "color" in prop_name:
             return colors_to_uint8(value)
+        elif hint == Tuple[int, int, int] and "color" in prop_name:
+            return tuple(colors_to_uint8(np.asarray(value)).tolist())
         if isinstance(value, np.ndarray):
             return value
 

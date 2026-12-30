@@ -83,3 +83,12 @@ def test_defaulted_props_read_after_assignment(server: viser.ViserServer) -> Non
     )
     handle.thickness_units = "screen"
     assert handle.thickness_units == "screen"
+
+
+def test_assigned_colors_are_converted(server: viser.ViserServer) -> None:
+    """Colors are converted the same way at creation and on assignment."""
+    box = server.scene.add_box("/box", color=(255, 0, 0))
+    box.color = (0.0, 1.0, 0.0)
+    assert box.color == (0, 255, 0)
+    box.color = np.array([0, 0, 255])
+    assert box.color == (0, 0, 255)
