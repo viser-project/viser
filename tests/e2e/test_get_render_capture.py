@@ -21,6 +21,7 @@ from playwright.sync_api import Browser
 
 import viser
 import viser._client_autobuild
+import viser.transforms as vtf
 
 from .utils import (
     center_mean,
@@ -199,6 +200,121 @@ def test_get_render_transport_formats_agree(
         context.close()  # type: ignore[attr-defined]
 
 
+def test_get_render_splats_use_requested_projection(
+    own_server: viser.ViserServer, browser: Browser
+) -> None:
+    """Splats must be drawn with the requested fov and aspect ratio, not the
+    browser tab's. The interactive view applies splat projections one frame
+    late; a capture only renders once, so it must not. The green splat sits
+    behind a box: the capture's projection must also match the renderer's
+    reversed depth buffer, or it shows through."""
+    client, page, context = connect_client(own_server, browser)
+    try:
+        position = np.array([0.0, -5.0, 0.0])
+        # Looking along +Y, with +Z up.
+        R_world_camera = np.array([[1.0, 0.0, 0.0], [0.0, 0.0, 1.0], [0.0, -1.0, 0.0]])
+        wxyz = vtf.SO3.from_matrix(R_world_camera).wxyz
+        red = np.array([1.0, 0.0, 0.5])
+        green = np.array([-1.0, 1.0, -0.5])
+
+        own_server.scene.world_axes.visible = False
+        own_server.scene.add_box(
+            "/occluder",
+            color=(0, 0, 255),
+            dimensions=(0.4, 0.4, 0.4),
+            position=(position + green) / 2.0,
+        )
+        own_server.scene.add_gaussian_splats(
+            "/splats",
+            centers=np.stack([red, green]),
+            covariances=np.tile(np.eye(3) * 0.03**2, (2, 1, 1)),
+            rgbs=np.array([[255, 0, 0], [0, 255, 0]], dtype=np.uint8),
+            opacities=np.ones((2, 1)),
+        )
+
+        client.get_render(height=48, width=64, timeout=30.0)  # Mount the splats.
+
+        # Change fov and aspect ratio between back-to-back captures.
+        for h, w, fov in [
+            (360, 640, 1.2),
+            (360, 640, 0.8),
+            (480, 640, 0.8),
+            (400, 400, 0.7),
+            (480, 320, 1.2),
+        ]:
+            img = client.get_render(
+                height=h, width=w, wxyz=wxyz, position=position, fov=fov, timeout=30.0
+            ).astype(int)
+            x, y, z = R_world_camera.T @ (red - position)
+            f = h / 2.0 / np.tan(fov / 2.0)
+            expected = np.array([x / z * f + w / 2.0, y / z * f + h / 2.0])
+
+            ys, xs = np.nonzero((img[..., 0] > 150) & (img[..., 1:].max(axis=-1) < 100))
+            assert len(xs) > 0, f"no red splat at {w}x{h}, fov={fov}"
+            actual = np.array([xs.mean() + 0.5, ys.mean() + 0.5])
+            assert np.linalg.norm(actual - expected) < 2.0, (
+                f"{w}x{h}, fov={fov}: splat at {actual}, expected {expected}"
+            )
+            assert not np.any(
+                (img[..., 1] > 150) & (img[..., [0, 2]].max(axis=-1) < 100)
+            ), f"{w}x{h}, fov={fov}: occluded splat is visible"
+    finally:
+        page.close()  # type: ignore[attr-defined]
+        context.close()  # type: ignore[attr-defined]
+
+
+def test_get_render_axis_aligned_splats_are_visible(
+    own_server: viser.ViserServer, browser: Browser
+) -> None:
+    """Splats that are round on screen, or stretched along the image's x-axis,
+    have no off-diagonal covariance to derive a major axis from. They must
+    still be drawn from every angle of a turntable."""
+    client, page, context = connect_client(own_server, browser)
+    try:
+        own_server.scene.world_axes.visible = False
+        own_server.scene.add_gaussian_splats(
+            "/splats",
+            # Round and red at the center, stretched along world X and green below.
+            centers=np.array([[0.0, 0.0, 0.0], [0.0, 0.0, -0.6]]),
+            covariances=np.stack(
+                [np.eye(3) * 0.05**2, np.diag([0.15, 0.05, 0.05]) ** 2]
+            ),
+            rgbs=np.array([[255, 0, 0], [0, 255, 0]], dtype=np.uint8),
+            opacities=np.ones((2, 1)),
+        )
+        client.get_render(height=48, width=64, timeout=30.0)  # Mount the splats.
+
+        for degrees in range(0, 360, 45):
+            angle = np.deg2rad(degrees)
+            forward = -np.array([np.cos(angle), np.sin(angle), 0.0])
+            down = np.array([0.0, 0.0, -1.0])
+            R_world_camera = np.stack([np.cross(down, forward), down, forward], axis=1)
+            img = client.get_render(
+                height=400,
+                width=400,
+                wxyz=vtf.SO3.from_matrix(R_world_camera).wxyz,
+                position=-3.0 * forward,
+                fov=0.8,
+                timeout=30.0,
+            ).astype(int)
+
+            # The round splat's size never changes; the other one is seen
+            # end-on at 0 degrees and at its full 3:1 length at 90 degrees.
+            stretch = np.hypot(np.cos(angle), 3.0 * np.sin(angle))
+            for name, channel, expected in [("round", 0, 1.0), ("wide", 1, stretch)]:
+                others = np.delete(img, channel, axis=-1).max(axis=-1)
+                ys, xs = np.nonzero((img[..., channel] > 150) & (others < 100))
+                assert len(xs) > 0, f"{name} splat is missing at {degrees} degrees"
+                aspect = (np.ptp(xs) + 1) / (np.ptp(ys) + 1)
+                assert abs(aspect - expected) < 0.25 * expected, (
+                    f"{name} splat at {degrees} degrees has aspect ratio "
+                    f"{aspect:.2f}, expected {expected:.2f}"
+                )
+    finally:
+        page.close()  # type: ignore[attr-defined]
+        context.close()  # type: ignore[attr-defined]
+
+
 def test_get_render_does_not_leak_capture_state_into_splat_view(
     own_server: viser.ViserServer, browser: Browser
 ) -> None:
@@ -228,6 +344,7 @@ def test_get_render_does_not_leak_capture_state_into_splat_view(
             """
             () => {
               window.__viewportSamples = new Set();
+              window.__aspectSamples = new Set();
               const sample = () => {
                 const scene = window.__viserMutable && window.__viserMutable.scene;
                 if (scene) {
@@ -235,6 +352,8 @@ def test_get_render_does_not_leak_capture_state_into_splat_view(
                     const u = obj.material && obj.material.uniforms;
                     if (u && u.viewport && Array.isArray(u.viewport.value)) {
                       window.__viewportSamples.add(u.viewport.value.join('x'));
+                      const p = u.projectionMatrixCustom.value.elements;
+                      window.__aspectSamples.add((p[5] / p[0]).toFixed(3));
                     }
                   });
                 }
@@ -260,6 +379,14 @@ def test_get_render_does_not_leak_capture_state_into_splat_view(
         # Sanity: the probe did observe the interactive viewport (i.e., it
         # actually sampled splat material state).
         assert len(samples) > 0
+        # Same for the splat projection, identified by its aspect ratio.
+        aspects = page.evaluate(  # type: ignore[attr-defined]
+            "() => Array.from(window.__aspectSamples)"
+        )
+        assert f"{128 / 96:.3f}" not in aspects, (
+            f"capture projection leaked into the interactive view "
+            f"(observed aspect ratios: {sorted(aspects)})"
+        )
     finally:
         page.close()  # type: ignore[attr-defined]
         context.close()  # type: ignore[attr-defined]
