@@ -150,8 +150,9 @@ function SplatRendererImpl() {
   const sceneNodeNameFromId = splatContext.gaussianSplatState.store(
     (state) => state.sceneNodeNameFromId,
   );
-  const maxTextureSize = useThree((state) => state.gl).capabilities
-    .maxTextureSize;
+  const { maxTextureSize, reversedDepthBuffer } = useThree(
+    (state) => state.gl,
+  ).capabilities;
 
   // Refs to persist resources across re-renders.
   const sortWorkerRef = React.useRef<Worker | null>(null);
@@ -539,14 +540,34 @@ function SplatRendererImpl() {
         meshProps.textureT_camera_groups.needsUpdate = true;
       }
 
+      const near = camera.near;
+      const far = camera.far;
+
+      if (blockingSort) {
+        // get_render() draws this camera exactly once, so its projection can't
+        // be delayed, and must stay out of the interactive camera's pending
+        // state. `camera.reversedDepth` isn't set until a camera's first render.
+        const top = near * Math.tan(fovY / 2);
+        const right = top * aspect;
+        uniforms.projectionMatrixCustom.value.makePerspective(
+          -right,
+          right,
+          top,
+          -top,
+          near,
+          far,
+          THREE.WebGLCoordinateSystem,
+          reversedDepthBuffer,
+        );
+        return;
+      }
+
       // Apply the previous frame's projection matrix (1-frame delay for sync with texture).
       meshProps.material.uniforms.projectionMatrixCustom.value.copy(
         pendingProjectionMatrix.current,
       );
 
       // Calculate projection matrix for next frame (only if parameters changed).
-      const near = camera.near;
-      const far = camera.far;
       const params = prevCameraParams.current;
 
       if (
@@ -585,6 +606,7 @@ function SplatRendererImpl() {
       viewer,
       tmpT_camera_group,
       postToWorker,
+      reversedDepthBuffer,
     ],
   );
   splatContext.updateCamera.current = updateCamera;

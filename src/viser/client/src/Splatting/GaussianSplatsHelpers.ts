@@ -137,7 +137,12 @@ const GaussianSplatMaterial = /* @__PURE__ */ shaderMaterial(
     float lambda2 = mid - radius;
     if (lambda2 < 0.0)
       return;
-    vec2 diagonalVector = normalize(vec2(offDiag, lambda1 - diag1));
+    // This vector vanishes when the splat is round on screen or its major axis is
+    // horizontal. Normalizing it would then give NaNs or amplify rounding error.
+    vec2 majorAxis = vec2(offDiag, lambda1 - diag1);
+    vec2 diagonalVector = length(majorAxis) > 1e-6 * lambda1
+      ? normalize(majorAxis)
+      : (diag1 >= diag2 ? vec2(1.0, 0.0) : vec2(0.0, 1.0));
     vec2 v1 = min(sqrt(2.0 * lambda1), 1024.0) * diagonalVector;
     vec2 v2 = min(sqrt(2.0 * lambda2), 1024.0) * vec2(diagonalVector.y, -diagonalVector.x);
 
